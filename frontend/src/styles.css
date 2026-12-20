@@ -1,0 +1,9 @@
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--lustrous-color-surface-background);
+  color: var(--lustrous-color-on-surface);
+  font-family: var(--lustrous-font-sans);
+}

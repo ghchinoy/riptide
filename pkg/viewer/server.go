@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,24 +20,91 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const maxLogLineBytes = 10 * 1024 * 1024 // 10 MiB to handle multi-turn raw history lines.
+
+var (
+	logTimestampPrefixRe = regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} `)
+	turnRe               = regexp.MustCompile(`\[status\] Turn (\d+)/`)
+	promptRe             = regexp.MustCompile(`\[log\] Prompt: (.+)`)
+	thinkingRe           = regexp.MustCompile(`\[thinking\] (.+)`)
+	actionRe             = regexp.MustCompile(`\[action\] Tool Call: (.+)`)
+	logRe                = regexp.MustCompile(`\[log\] (.+)`)
+	rawRe                = regexp.MustCompile(`\[raw\] (.*?)\s*(\{.*\}|\[.*\]|&?\{.*)`)
+	rawFallbackRe        = regexp.MustCompile(`\[raw\] (.+)`)
+	tokensRe             = regexp.MustCompile(`Tokens:\s+prompt=(\d+)\s+candidates=(\d+)\s+thoughts=(\d+)\s+total=(\d+)(?:\s+cached=(\d+))?`)
+	latencyRe            = regexp.MustCompile(`Model response received in ([0-9.]+(?:ns|us|µs|ms|s|m|h)+)`)
+	modelVersionRe       = regexp.MustCompile(`"modelVersion"\s*:\s*"([^"]+)"`)
+	webmcpRe             = regexp.MustCompile(`\[webmcp\] (.+)`)
+	safetyRe             = regexp.MustCompile(`\[safety\] (.+)`)
+	promptInjectionRe    = regexp.MustCompile(`\[prompt_injection\] (.+)`)
+	loopRe               = regexp.MustCompile(`\[loop\] (.+)`)
+	hallucinationRe      = regexp.MustCompile(`\[hallucination\] (.+)`)
+	errorEventRe         = regexp.MustCompile(`\[error\] (.+)`)
+)
+
+// TokenUsage captures per-turn or aggregated session token counts.
+type TokenUsage struct {
+	Prompt     int `json:"prompt"`
+	Candidates int `json:"candidates"`
+	Thoughts   int `json:"thoughts"`
+	Cached     int `json:"cached"`
+	Total      int `json:"total"`
+}
+
+func (u *TokenUsage) add(other TokenUsage) {
+	u.Prompt += other.Prompt
+	u.Candidates += other.Candidates
+	u.Thoughts += other.Thoughts
+	u.Cached += other.Cached
+	u.Total += other.Total
+}
+
+// SessionAlert records a safety, prompt-injection, loop, hallucination, or error event.
+type SessionAlert struct {
+	Turn    int    `json:"turn,omitempty"`
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
+}
+
+// WebMCPLogEvent records a WebMCP manifest or execution event from the session log.
+type WebMCPLogEvent struct {
+	Turn    int    `json:"turn,omitempty"`
+	Message string `json:"message"`
+}
+
+// Session represents a recorded or live Riptide session.
 type Session struct {
-	ID        string    `json:"id"`
-	Timestamp time.Time `json:"timestamp"`
-	Prompt    string    `json:"prompt"`
-	LogPath   string    `json:"log_path"`
-	Status    string    `json:"status"` // "active" or "finished"
-	Turns     []Turn    `json:"turns,omitempty"`
+	ID                  string           `json:"id"`
+	Timestamp           time.Time        `json:"timestamp"`
+	Prompt              string           `json:"prompt"`
+	LogPath             string           `json:"log_path"`
+	Status              string           `json:"status"` // "active" or "finished"
+	Model               string           `json:"model,omitempty"`
+	TurnCount           int              `json:"turn_count,omitempty"`
+	Tokens              *TokenUsage      `json:"tokens,omitempty"`
+	TotalModelLatencyMS int64            `json:"total_model_latency_ms,omitempty"`
+	WebMCPCount         int              `json:"webmcp_count,omitempty"`
+	AlertCount          int              `json:"alert_count,omitempty"`
+	WebMCPEvents        []WebMCPLogEvent `json:"webmcp_events,omitempty"`
+	Alerts              []SessionAlert   `json:"alerts,omitempty"`
+	Turns               []Turn           `json:"turns,omitempty"`
 }
 
+// Turn represents a single model-action turn within a session.
 type Turn struct {
-	Index      int      `json:"index"`
-	Thinking   []string `json:"thinking"`
-	Action     string   `json:"action"`
-	Screenshot string   `json:"screenshot"`
-	FullPage   string   `json:"full_page"`
+	Index          int            `json:"index"`
+	Thinking       []string       `json:"thinking"`
+	Action         string         `json:"action"`
+	Actions        []string       `json:"actions,omitempty"`
+	Screenshot     string         `json:"screenshot"`
+	FullPage       string         `json:"full_page"`
+	ModelLatencyMS int64          `json:"model_latency_ms,omitempty"`
+	Tokens         *TokenUsage    `json:"tokens,omitempty"`
+	WebMCPEvents   []string       `json:"webmcp_events,omitempty"`
+	Alerts         []SessionAlert `json:"alerts,omitempty"`
 }
 
-// Server represents the viewer HTTP server
+// Server represents the viewer HTTP server.
 type Server struct {
 	port string
 	hub  *Hub
@@ -143,6 +211,16 @@ func (s *Server) routes(workDir string) http.Handler {
 	return r
 }
 
+func newLogScanner(f *os.File) *bufio.Scanner {
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxLogLineBytes)
+	return scanner
+}
+
+func cleanLogField(s string) string {
+	return strings.TrimSpace(strings.TrimSuffix(s, " <nil>"))
+}
+
 func listSessionsHandler(sessionsBaseDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		entries, err := os.ReadDir(sessionsBaseDir)
@@ -171,16 +249,18 @@ func listSessionsHandler(sessionsBaseDir string) http.HandlerFunc {
 			}
 
 			info, _ := entry.Info()
-
-			// Peek at the log to get the prompt.
-			prompt, status := peekMetadata(logPath)
+			meta := peekMetadata(logPath)
 
 			sessions = append(sessions, Session{
-				ID:        id,
-				Timestamp: info.ModTime(),
-				Prompt:    prompt,
-				LogPath:   "session.log",
-				Status:    status,
+				ID:          id,
+				Timestamp:   info.ModTime(),
+				Prompt:      meta.prompt,
+				LogPath:     "session.log",
+				Status:      meta.status,
+				Model:       meta.model,
+				TurnCount:   meta.turnCount,
+				WebMCPCount: meta.webmcpCount,
+				AlertCount:  meta.alertCount,
 			})
 		}
 		// Sort by newest first.
@@ -202,13 +282,21 @@ func getSessionHandler(sessionsBaseDir string) http.HandlerFunc {
 		}
 		logPath := filepath.Join(sessionsBaseDir, id, "session.log")
 
-		if _, err := os.Stat(logPath); os.IsNotExist(err) {
+		info, err := os.Stat(logPath)
+		if os.IsNotExist(err) {
 			http.Error(w, "Session not found", http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 
 		session := Session{
-			ID: id,
+			ID:        id,
+			Timestamp: info.ModTime(),
+			LogPath:   "session.log",
+			Status:    "active",
 		}
 
 		file, err := os.Open(logPath)
@@ -222,32 +310,88 @@ func getSessionHandler(sessionsBaseDir string) http.HandlerFunc {
 		var currentTurn *Turn
 		var sessionLogs []string
 		var sessionRaw []map[string]any
+		var totalTokens TokenUsage
+		var hasTokens bool
+		inThinking := false
 
-		scanner := bufio.NewScanner(file)
-		turnRe := regexp.MustCompile(`\[status\] Turn (\d+)/`)
-		promptRe := regexp.MustCompile(`\[log\] Prompt: (.+)`)
-		thinkingRe := regexp.MustCompile(`\[thinking\] (.+)`)
-		actionRe := regexp.MustCompile(`\[action\] Tool Call: (.+)`)
-		logRe := regexp.MustCompile(`\[log\] (.+)`)
-		rawRe := regexp.MustCompile(`\[raw\] (.*?)\s*(\{.*\}|\[.*\]|&?\{.*)`)
+		recordAlert := func(kind, msg string) {
+			turnIdx := 0
+			if currentTurn != nil {
+				turnIdx = currentTurn.Index
+			}
+			alert := SessionAlert{Turn: turnIdx, Kind: kind, Message: cleanLogField(msg)}
+			session.Alerts = append(session.Alerts, alert)
+			if currentTurn != nil {
+				currentTurn.Alerts = append(currentTurn.Alerts, alert)
+			}
+		}
 
+		scanner := newLogScanner(file)
 		for scanner.Scan() {
 			line := scanner.Text()
 
+			// Multi-line continuation of a [thinking] block (no leading timestamp).
+			if !logTimestampPrefixRe.MatchString(line) {
+				if inThinking && currentTurn != nil && len(currentTurn.Thinking) > 0 {
+					cont := strings.TrimSuffix(line, " <nil>")
+					idx := len(currentTurn.Thinking) - 1
+					if cont != "" || strings.TrimSpace(currentTurn.Thinking[idx]) != "" {
+						currentTurn.Thinking[idx] = strings.TrimRight(currentTurn.Thinking[idx]+"\n"+cont, " \t")
+					}
+					if strings.HasSuffix(line, " <nil>") {
+						inThinking = false
+					}
+				}
+				continue
+			}
+			inThinking = false
+
+			if isTerminalLogLine(line) {
+				session.Status = "finished"
+			}
+
 			if m := promptRe.FindStringSubmatch(line); len(m) > 1 {
-				session.Prompt = strings.TrimSuffix(m[1], " <nil>")
+				session.Prompt = cleanLogField(m[1])
 			}
 
 			if m := logRe.FindStringSubmatch(line); len(m) > 1 {
-				// Don't duplicate the prompt log.
-				if !strings.HasPrefix(m[1], "Prompt:") {
-					sessionLogs = append(sessionLogs, strings.TrimSuffix(m[1], " <nil>"))
+				msg := cleanLogField(m[1])
+				if !strings.HasPrefix(msg, "Prompt:") {
+					sessionLogs = append(sessionLogs, msg)
+				}
+				if tm := tokensRe.FindStringSubmatch(msg); len(tm) >= 5 {
+					usage := parseTokenMatch(tm)
+					totalTokens.add(usage)
+					hasTokens = true
+					if currentTurn != nil {
+						if currentTurn.Tokens == nil {
+							copyUsage := usage
+							currentTurn.Tokens = &copyUsage
+						} else {
+							currentTurn.Tokens.add(usage)
+						}
+					}
+				}
+				if lm := latencyRe.FindStringSubmatch(msg); len(lm) > 1 {
+					if d, parseErr := time.ParseDuration(lm[1]); parseErr == nil {
+						ms := d.Milliseconds()
+						session.TotalModelLatencyMS += ms
+						if currentTurn != nil {
+							currentTurn.ModelLatencyMS += ms
+						}
+					}
 				}
 			}
 
 			if m := rawRe.FindStringSubmatch(line); len(m) > 2 {
 				title := strings.TrimSpace(m[1])
 				contentStr := strings.TrimSuffix(m[2], " <nil>")
+
+				if session.Model == "" {
+					if mm := modelVersionRe.FindStringSubmatch(contentStr); len(mm) > 1 {
+						session.Model = mm[1]
+					}
+				}
 
 				var parsedData any
 				if err := json.Unmarshal([]byte(contentStr), &parsedData); err == nil {
@@ -261,15 +405,15 @@ func getSessionHandler(sessionsBaseDir string) http.HandlerFunc {
 						"data":  contentStr,
 					})
 				}
-			} else if m := regexp.MustCompile(`\[raw\] (.+)`).FindStringSubmatch(line); len(m) > 1 {
+			} else if m := rawFallbackRe.FindStringSubmatch(line); len(m) > 1 {
 				sessionRaw = append(sessionRaw, map[string]any{
 					"title": "Raw Event",
-					"data":  strings.TrimSuffix(m[1], " <nil>"),
+					"data":  cleanLogField(m[1]),
 				})
 			}
 
 			if m := turnRe.FindStringSubmatch(line); len(m) > 1 {
-				idx, _ := strconv_atoi(m[1])
+				idx, _ := strconv.Atoi(m[1])
 				if currentTurn != nil {
 					turns = append(turns, *currentTurn)
 				}
@@ -280,19 +424,63 @@ func getSessionHandler(sessionsBaseDir string) http.HandlerFunc {
 					FullPage:   fmt.Sprintf("screenshots/turn_%d_full.png", idx),
 				}
 			}
+
+			if m := webmcpRe.FindStringSubmatch(line); len(m) > 1 {
+				msg := cleanLogField(m[1])
+				turnIdx := 0
+				if currentTurn != nil {
+					turnIdx = currentTurn.Index
+					currentTurn.WebMCPEvents = append(currentTurn.WebMCPEvents, msg)
+				}
+				session.WebMCPEvents = append(session.WebMCPEvents, WebMCPLogEvent{
+					Turn:    turnIdx,
+					Message: msg,
+				})
+			}
+
+			switch {
+			case safetyRe.MatchString(line):
+				recordAlert("safety", safetyRe.FindStringSubmatch(line)[1])
+			case promptInjectionRe.MatchString(line):
+				recordAlert("prompt_injection", promptInjectionRe.FindStringSubmatch(line)[1])
+			case loopRe.MatchString(line):
+				recordAlert("loop", loopRe.FindStringSubmatch(line)[1])
+			case hallucinationRe.MatchString(line):
+				recordAlert("hallucination", hallucinationRe.FindStringSubmatch(line)[1])
+			case errorEventRe.MatchString(line):
+				recordAlert("error", errorEventRe.FindStringSubmatch(line)[1])
+			}
+
 			if currentTurn != nil {
 				if m := thinkingRe.FindStringSubmatch(line); len(m) > 1 {
-					currentTurn.Thinking = append(currentTurn.Thinking, strings.TrimSuffix(m[1], " <nil>"))
+					text := strings.TrimSuffix(m[1], " <nil>")
+					currentTurn.Thinking = append(currentTurn.Thinking, strings.TrimSpace(text))
+					inThinking = !strings.HasSuffix(line, " <nil>")
 				}
 				if m := actionRe.FindStringSubmatch(line); len(m) > 1 {
-					currentTurn.Action = strings.TrimSuffix(m[1], " <nil>")
+					act := cleanLogField(m[1])
+					currentTurn.Action = act
+					currentTurn.Actions = append(currentTurn.Actions, act)
 				}
 			}
 		}
 		if currentTurn != nil {
 			turns = append(turns, *currentTurn)
 		}
+
+		for i := range turns {
+			for j := range turns[i].Thinking {
+				turns[i].Thinking[j] = strings.TrimSpace(turns[i].Thinking[j])
+			}
+		}
+
 		session.Turns = turns
+		session.TurnCount = len(turns)
+		if hasTokens {
+			session.Tokens = &totalTokens
+		}
+		session.WebMCPCount = len(session.WebMCPEvents)
+		session.AlertCount = len(session.Alerts)
 
 		resp := struct {
 			Session
@@ -309,39 +497,76 @@ func getSessionHandler(sessionsBaseDir string) http.HandlerFunc {
 	}
 }
 
-func peekMetadata(path string) (string, string) {
+type sessionMeta struct {
+	prompt      string
+	status      string
+	model       string
+	turnCount   int
+	webmcpCount int
+	alertCount  int
+}
+
+func isTerminalLogLine(line string) bool {
+	return strings.Contains(line, "Session Finished.") ||
+		strings.Contains(line, "Max Turns Reached.") ||
+		strings.Contains(line, "Goal Achieved.") ||
+		strings.Contains(line, "Fatal:")
+}
+
+func parseTokenMatch(m []string) TokenUsage {
+	p, _ := strconv.Atoi(m[1])
+	c, _ := strconv.Atoi(m[2])
+	th, _ := strconv.Atoi(m[3])
+	tot, _ := strconv.Atoi(m[4])
+	var cached int
+	if len(m) > 5 && m[5] != "" {
+		cached, _ = strconv.Atoi(m[5])
+	}
+	return TokenUsage{
+		Prompt:     p,
+		Candidates: c,
+		Thoughts:   th,
+		Cached:     cached,
+		Total:      tot,
+	}
+}
+
+func peekMetadata(path string) sessionMeta {
+	meta := sessionMeta{status: "active"}
 	file, err := os.Open(path)
 	if err != nil {
-		return "", "unknown"
+		meta.status = "unknown"
+		return meta
 	}
 	defer func() { _ = file.Close() }()
 
-	prompt := ""
-	status := "active"
-
-	scanner := bufio.NewScanner(file)
+	scanner := newLogScanner(file)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if strings.Contains(line, "[log] Prompt:") {
-			if m := regexp.MustCompile(`\[log\] Prompt: (.+)`).FindStringSubmatch(line); len(m) > 1 {
-				prompt = strings.TrimSuffix(m[1], " <nil>")
+		if meta.prompt == "" && strings.Contains(line, "[log] Prompt:") {
+			if m := promptRe.FindStringSubmatch(line); len(m) > 1 {
+				meta.prompt = cleanLogField(m[1])
 			}
 		}
-		if strings.Contains(line, "Session Finished.") ||
-			strings.Contains(line, "Max Turns Reached.") ||
-			strings.Contains(line, "Goal Achieved.") ||
-			strings.Contains(line, "Fatal:") {
-			status = "finished"
+		if meta.model == "" && strings.Contains(line, `"modelVersion"`) {
+			if m := modelVersionRe.FindStringSubmatch(line); len(m) > 1 {
+				meta.model = m[1]
+			}
+		}
+		if turnRe.MatchString(line) {
+			meta.turnCount++
+		}
+		if webmcpRe.MatchString(line) {
+			meta.webmcpCount++
+		}
+		if safetyRe.MatchString(line) || promptInjectionRe.MatchString(line) || loopRe.MatchString(line) || hallucinationRe.MatchString(line) || errorEventRe.MatchString(line) {
+			meta.alertCount++
+		}
+		if isTerminalLogLine(line) {
+			meta.status = "finished"
 		}
 	}
-	return prompt, status
-}
-
-// Minimal helper to avoid importing strconv for one func
-func strconv_atoi(s string) (int, error) {
-	var n int
-	_, err := fmt.Sscanf(s, "%d", &n)
-	return n, err
+	return meta
 }
 
 var upgrader = websocket.Upgrader{

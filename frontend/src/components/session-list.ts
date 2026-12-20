@@ -14,31 +14,98 @@
  * limitations under the License.
  */
 
-import { LitElement, html, css } from 'lit';
+import { html, css } from 'lit';
 import { customElement } from 'lit/decorators.js';
+import { LustrousElement, lustrousBase } from '@ghchinoy/lustrous-lit/theme';
+
+import '@ghchinoy/lustrous-lit/components/lustrous-badge';
+import '@ghchinoy/lustrous-lit/components/lustrous-box';
+import '@ghchinoy/lustrous-lit/components/lustrous-flex';
+import '@ghchinoy/lustrous-lit/components/lustrous-icon';
+import '@ghchinoy/lustrous-lit/components/lustrous-kbd';
+import '@ghchinoy/lustrous-lit/components/lustrous-text';
 
 @customElement('session-list')
-export class SessionList extends LitElement {
-  render() {
+export class SessionList extends LustrousElement {
+  static override styles = [
+    lustrousBase,
+    css`
+      :host {
+        display: block;
+        height: 100%;
+      }
+      .welcome-shell {
+        min-height: 100%;
+      }
+      .feature-card {
+        border: 1px solid var(--lustrous-color-outline-variant);
+      }
+      @media (forced-colors: active) {
+        .feature-card {
+          border-color: CanvasText;
+        }
+      }
+    `,
+  ];
+
+  protected override render() {
     return html`
-      <div class="welcome">
-        <md-icon style="--md-icon-size: 64px">history</md-icon>
-        <h1>Select a session from the sidebar</h1>
-        <p>Review agent reasoning, actions, and screenshots turn-by-turn.</p>
-      </div>
+      <lustrous-flex
+        class="welcome-shell"
+        direction="column"
+        align="center"
+        justify="center"
+        padding="2xl"
+        mobile-padding="l"
+      >
+        <lustrous-box
+          class="feature-card"
+          background="surface-container-low"
+          border-radius="xl"
+          padding="3xl"
+          mobile-padding="xl"
+          max-width="560"
+          width="full"
+        >
+          <lustrous-flex direction="column" align="center" gap="l">
+            <lustrous-box
+              background="primary-container"
+              border-radius="full"
+              padding="l"
+            >
+              <lustrous-icon name="timeline" size="l" tone="primary"></lustrous-icon>
+            </lustrous-box>
+
+            <lustrous-flex direction="column" align="center" gap="s">
+              <lustrous-text variant="headline-medium" heading="2" text-align="center">
+                Select a session to inspect
+              </lustrous-text>
+              <lustrous-text variant="body-medium" muted text-align="center">
+                Review turn-by-turn Gemini reasoning, Computer Use &amp; WebMCP tool calls,
+                safety gates, token usage, latency, and post-action screenshots.
+              </lustrous-text>
+            </lustrous-flex>
+
+            <lustrous-flex align="center" justify="center" wrap="wrap" gap="s">
+              <lustrous-badge tone="violet" icon="bolt">Model &amp; Tokens</lustrous-badge>
+              <lustrous-badge tone="teal" icon="plug">WebMCP Tools</lustrous-badge>
+              <lustrous-badge tone="amber" icon="shield">Safety Gates</lustrous-badge>
+              <lustrous-badge tone="cobalt" icon="photo">Screenshots</lustrous-badge>
+            </lustrous-flex>
+
+            <lustrous-flex align="center" gap="xs">
+              <lustrous-text variant="caption" muted>Quick filter:</lustrous-text>
+              <lustrous-kbd keys="Mod+K"></lustrous-kbd>
+            </lustrous-flex>
+          </lustrous-flex>
+        </lustrous-box>
+      </lustrous-flex>
     `;
   }
+}
 
-  static styles = css`
-    .welcome {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      height: 100%;
-      color: #49454f;
-      text-align: center;
-    }
-    h1 { margin-top: 24px; font-weight: 400; }
-  `;
+declare global {
+  interface HTMLElementTagNameMap {
+    'session-list': SessionList;
+  }
 }

@@ -197,3 +197,96 @@ func TestViewerRoutes_EmptySessionsDir(t *testing.T) {
 		t.Errorf("GET /api/v1/sessions (empty dir) body = %q, want %q", rec.Body.String(), "[]")
 	}
 }
+
+func TestViewerRoutes_RichTelemetryMultilineAndLargeLogLines(t *testing.T) {
+	dir := t.TempDir()
+	sessDir := filepath.Join(dir, "sessions", "sess-telemetry")
+	if err := os.MkdirAll(sessDir, 0755); err != nil {
+		t.Fatalf("MkdirAll(%q) failed: %v", sessDir, err)
+	}
+
+	// Include a >80KB raw history line to prove the 10 MiB scanner buffer does not truncate.
+	hugePadding := strings.Repeat("x", 80*1024)
+	richLog := strings.Join([]string{
+		`2026/12/20 12:58:46 [log] Prompt: Inspect webmcp-live board <nil>`,
+		`2026/12/20 12:58:46 [status] Turn 1/6: Sending request... <nil>`,
+		`2026/12/20 12:58:46 [raw] History Request {"pad":"` + hugePadding + `"}`,
+		`2026/12/20 12:58:49 [log] Model response received in 2.624s <nil>`,
+		`2026/12/20 12:58:49 [raw] Model Response {"modelVersion":"gemini-helium","ok":true}`,
+		`2026/12/20 12:58:49 [log] Tokens: prompt=6314 candidates=47 thoughts=60 total=6421 cached=12 <nil>`,
+		`2026/12/20 12:58:49 [thinking] [Thinking] **Investigating Board**`,
+		``,
+		`Second paragraph of thought. <nil>`,
+		`2026/12/20 12:58:49 [action] Tool Call: navigate map[url:https://webmcp-live.ghc.wtf/]`,
+		`2026/12/20 12:58:50 [action] Tool Call: webmcp_execute_tool map[name:describe_board]`,
+		`2026/12/20 12:58:51 [webmcp] Injected WebMCP manifest (17 tool(s), rev=0) map[count:17]`,
+		`2026/12/20 12:58:51 [safety] Safety Decision Required clear_board`,
+		`2026/12/20 12:58:52 [status] Goal Achieved. <nil>`,
+	}, "\n") + "\n"
+
+	if err := os.WriteFile(filepath.Join(sessDir, "session.log"), []byte(richLog), 0644); err != nil {
+		t.Fatalf("WriteFile(session.log) failed: %v", err)
+	}
+
+	srv := &Server{hub: NewHub()}
+	handler := srv.routes(dir)
+
+	// Verify list metadata includes model, turn_count, webmcp_count, alert_count.
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+	listRec := httptest.NewRecorder()
+	handler.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/sessions status = %d, want %d", listRec.Code, http.StatusOK)
+	}
+	var listed []Session
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("json.Unmarshal(list) failed: %v", err)
+	}
+	if len(listed) != 1 {
+		t.Fatalf("len(listed) = %d, want 1", len(listed))
+	}
+	if listed[0].Model != "gemini-helium" || listed[0].TurnCount != 1 || listed[0].WebMCPCount != 1 || listed[0].AlertCount != 1 || listed[0].Status != "finished" {
+		t.Errorf("listed[0] = %+v, want Model=gemini-helium TurnCount=1 WebMCPCount=1 AlertCount=1 Status=finished", listed[0])
+	}
+
+	// Verify detail endpoint parses tokens, latency, multi-line thinking, multi-actions, WebMCP & alerts.
+	detReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/sess-telemetry", nil)
+	detRec := httptest.NewRecorder()
+	handler.ServeHTTP(detRec, detReq)
+	if detRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/sessions/sess-telemetry status = %d, want %d", detRec.Code, http.StatusOK)
+	}
+	var detail struct {
+		Session
+		Logs []string         `json:"logs"`
+		Raw  []map[string]any `json:"raw"`
+	}
+	if err := json.Unmarshal(detRec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("json.Unmarshal(detail) failed: %v", err)
+	}
+	if detail.Model != "gemini-helium" {
+		t.Errorf("detail.Model = %q, want %q", detail.Model, "gemini-helium")
+	}
+	if detail.Tokens == nil || detail.Tokens.Total != 6421 || detail.Tokens.Thoughts != 60 || detail.Tokens.Cached != 12 {
+		t.Errorf("detail.Tokens = %+v, want Total=6421 Thoughts=60 Cached=12", detail.Tokens)
+	}
+	if detail.TotalModelLatencyMS != 2624 {
+		t.Errorf("detail.TotalModelLatencyMS = %d, want 2624", detail.TotalModelLatencyMS)
+	}
+	if len(detail.Turns) != 1 {
+		t.Fatalf("len(detail.Turns) = %d, want 1", len(detail.Turns))
+	}
+	turn := detail.Turns[0]
+	if len(turn.Thinking) != 1 || !strings.Contains(turn.Thinking[0], "Second paragraph of thought.") {
+		t.Errorf("turn.Thinking = %#v, want full multi-line thought", turn.Thinking)
+	}
+	if len(turn.Actions) != 2 {
+		t.Errorf("len(turn.Actions) = %d (%v), want 2", len(turn.Actions), turn.Actions)
+	}
+	if len(turn.WebMCPEvents) != 1 {
+		t.Errorf("len(turn.WebMCPEvents) = %d, want 1", len(turn.WebMCPEvents))
+	}
+	if len(turn.Alerts) != 1 || turn.Alerts[0].Kind != "safety" {
+		t.Errorf("turn.Alerts = %+v, want 1 safety alert", turn.Alerts)
+	}
+}

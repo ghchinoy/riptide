@@ -14,168 +14,391 @@
  * limitations under the License.
  */
 
-import { LitElement, html, css } from 'lit';
-import { customElement, state, query } from 'lit/decorators.js';
+import '@ghchinoy/lustrous-lit/theme.css';
+import '@ghchinoy/lustrous-lit/fonts.css';
+import './styles.css';
+
+import { html, css, nothing } from 'lit';
+import { customElement, query, state } from 'lit/decorators.js';
 import { Router } from '@vaadin/router';
+import {
+  LustrousElement,
+  LustrousShortcutController,
+  LustrousViewportController,
+  type LustrousThemePreference,
+  lustrousBase,
+  readLustrousThemePreference,
+  setLustrousTheme,
+} from '@ghchinoy/lustrous-lit/theme';
 
-// Material components
-import '@material/web/icon/icon.js';
-import '@material/web/iconbutton/icon-button.js';
-import '@material/web/list/list.js';
-import '@material/web/list/list-item.js';
-import '@material/web/progress/linear-progress.js';
-import '@material/web/divider/divider.js';
+import '@ghchinoy/lustrous-lit/components/lustrous-badge';
+import '@ghchinoy/lustrous-lit/components/lustrous-box';
+import '@ghchinoy/lustrous-lit/components/lustrous-flex';
+import '@ghchinoy/lustrous-lit/components/lustrous-icon';
+import '@ghchinoy/lustrous-lit/components/lustrous-icon-button';
+import '@ghchinoy/lustrous-lit/components/lustrous-search-bar';
+import '@ghchinoy/lustrous-lit/components/lustrous-segmented-control';
+import '@ghchinoy/lustrous-lit/components/lustrous-sidebar';
+import '@ghchinoy/lustrous-lit/components/lustrous-spinner';
+import '@ghchinoy/lustrous-lit/components/lustrous-text';
+import '@ghchinoy/lustrous-lit/components/lustrous-tooltip';
 
-// Sub-components (to be created)
 import './components/session-list';
 import './components/session-detail';
 
-@customElement('session-viewer-app')
-export class SessionViewerApp extends LitElement {
-  @state() sessions: any[] = [];
-  @state() loading = false;
-  @query('#outlet') outlet!: HTMLElement;
+import { type SessionSummary, formatTimestamp } from './types';
 
-  private apiBase = '/api/v1';
+const THEME_STORAGE_KEY = 'riptide.viewer.theme';
+
+type SessionFilter = 'all' | 'active' | 'webmcp' | 'alerts';
+
+@customElement('session-viewer-app')
+export class SessionViewerApp extends LustrousElement {
+  private readonly viewport = new LustrousViewportController(this);
+
+  @state() sessions: SessionSummary[] = [];
+  @state() loading = false;
+  @state() error = '';
+  @state() searchQuery = '';
+  @state() filterMode: SessionFilter = 'all';
+  @state() activeSessionId = '';
+  @state() drawerOpen = false;
+  @state() themePreference: LustrousThemePreference = 'system';
+
+  @query('#outlet') private outlet?: HTMLElement;
+  @query('lustrous-search-bar') private searchBar?: HTMLElement;
+
+  private readonly apiBase = '/api/v1';
   private router: Router | null = null;
 
-  async firstUpdated() {
-    console.log('session-viewer-app: firstUpdated');
-    await this._fetchSessions();
+  protected readonly focusSearchShortcut = new LustrousShortcutController(this, {
+    id: 'viewer.focus-search',
+    keys: 'Mod+K',
+    onTrigger: () => {
+      if (this.viewport.isShellMobile) {
+        this.drawerOpen = true;
+      }
+      this.searchBar?.focus();
+    },
+  });
+
+  static override styles = [
+    lustrousBase,
+    css`
+      :host {
+        display: block;
+        height: 100vh;
+      }
+      .workspace {
+        height: 100vh;
+      }
+      .main-column {
+        min-width: 0;
+        height: 100%;
+      }
+      .content-outlet {
+        flex: 1;
+        min-height: 0;
+        overflow: hidden;
+      }
+      .sidebar-controls {
+        padding-inline: var(--lustrous-space-m);
+        padding-block-end: var(--lustrous-space-s);
+      }
+    `,
+  ];
+
+  private readonly _onLocationChanged = () => {
+    this._syncActiveSessionFromLocation();
+  };
+
+  override connectedCallback() {
+    super.connectedCallback();
+    if (typeof window !== 'undefined') {
+      this.themePreference = readLustrousThemePreference(THEME_STORAGE_KEY, 'system');
+      setLustrousTheme(this.themePreference, { storageKey: THEME_STORAGE_KEY });
+      this._syncActiveSessionFromLocation();
+      window.addEventListener('vaadin-router-location-changed', this._onLocationChanged);
+      window.addEventListener('popstate', this._onLocationChanged);
+    }
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('vaadin-router-location-changed', this._onLocationChanged);
+      window.removeEventListener('popstate', this._onLocationChanged);
+    }
+  }
+
+  override async firstUpdated() {
     this._setupRouter();
+    await this.refreshSessions();
+  }
+
+  private _syncActiveSessionFromLocation() {
+    if (typeof window === 'undefined') return;
+    const match = window.location.pathname.match(/^\/sessions\/([^/]+)/);
+    this.activeSessionId = match ? decodeURIComponent(match[1]) : '';
   }
 
   private _setupRouter() {
-    const outlet = this.renderRoot.querySelector('#outlet');
-    console.log('Setting up router. Outlet element:', outlet);
-    if (!outlet) {
-      console.error('Router outlet not found in renderRoot');
-      return;
-    }
-    this.router = new Router(outlet);
-    this.router.setRoutes([
+    if (!this.outlet) return;
+    this.router = new Router(this.outlet);
+    void this.router.setRoutes([
       { path: '/', component: 'session-list' },
       { path: '/sessions/:id', component: 'session-detail' },
+      { path: '(.*)', component: 'session-list' },
     ]);
   }
 
-  private async _fetchSessions() {
-    const url = `${this.apiBase}/sessions`;
-    console.log('Fetching sessions from:', url);
+  public async refreshSessions() {
     this.loading = true;
+    this.error = '';
     try {
-      const resp = await fetch(url);
-      if (!resp.ok) throw new Error(`HTTP error! status: ${resp.status}`);
-      const data = await resp.json();
-      this.sessions = data;
-      console.log('Sessions updated, count:', this.sessions.length);
-      this.requestUpdate();
-    } catch (err) {
-      console.error('Failed to fetch sessions:', err);
+      const resp = await fetch(`${this.apiBase}/sessions`);
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
+      }
+      const data = (await resp.json()) as SessionSummary[];
+      this.sessions = Array.isArray(data) ? data : [];
+    } catch (err: unknown) {
+      this.error = err instanceof Error ? err.message : String(err);
     } finally {
       this.loading = false;
     }
   }
 
-  render() {
-    return html`
-      <div class="app-container">
-        <header>
-          <div class="top-bar">
-            <md-icon-button><md-icon>menu</md-icon></md-icon-button>
-            <span class="title">Gemini Session Viewer</span>
-            <div class="spacer"></div>
-            <md-icon-button @click=${this._fetchSessions} ?disabled=${this.loading}>
-              <md-icon>refresh</md-icon>
-            </md-icon-button>
-          </div>
-          ${this.loading ? html`<md-linear-progress indeterminate></md-linear-progress>` : ''}
-        </header>
+  private _cycleTheme() {
+    const order: LustrousThemePreference[] = ['system', 'light', 'dark'];
+    const next = order[(order.indexOf(this.themePreference) + 1) % order.length];
+    this.themePreference = next;
+    setLustrousTheme(next, { storageKey: THEME_STORAGE_KEY });
+  }
 
-        <main>
-          <div class="sidebar">
-            <md-list>
-              ${this.sessions.map(s => html`
-                <md-list-item @click=${() => Router.go(`/sessions/${s.id}`)}>
-                  <div slot="headline">${s.prompt?.substring(0, 40)}...</div>
-                  <div slot="supporting-text">
-                    ${new Date(s.timestamp).toLocaleString()}
-                    <span class="status-tag ${s.status}">${s.status}</span>
-                  </div>
-                  <md-icon slot="start">history</md-icon>
-                </md-list-item>
-                <md-divider></md-divider>
-              `)}
-            </md-list>
-          </div>
-          <div id="outlet" class="content"></div>
-        </main>
-      </div>
+  private _themeIcon(): 'modeAuto' | 'lightMode' | 'darkMode' {
+    if (this.themePreference === 'light') return 'lightMode';
+    if (this.themePreference === 'dark') return 'darkMode';
+    return 'modeAuto';
+  }
+
+  private _navigateToSession(id: string) {
+    this.activeSessionId = id;
+    this.drawerOpen = false;
+    Router.go(`/sessions/${encodeURIComponent(id)}`);
+  }
+
+  public get filteredSessions(): SessionSummary[] {
+    const q = this.searchQuery.trim().toLowerCase();
+    return this.sessions.filter((s) => {
+      if (this.filterMode === 'active' && s.status !== 'active') return false;
+      if (this.filterMode === 'webmcp' && !(s.webmcp_count && s.webmcp_count > 0)) return false;
+      if (this.filterMode === 'alerts' && !(s.alert_count && s.alert_count > 0)) return false;
+      if (!q) return true;
+      return (
+        s.id.toLowerCase().includes(q) ||
+        (s.prompt || '').toLowerCase().includes(q) ||
+        (s.model || '').toLowerCase().includes(q)
+      );
+    });
+  }
+
+  private _renderSidebar() {
+    const items = this.filteredSessions;
+    const filterOptions = [
+      { value: 'all', label: 'All' },
+      { value: 'active', label: 'Live' },
+      { value: 'webmcp', label: 'WebMCP' },
+      { value: 'alerts', label: 'Alerts' },
+    ];
+
+    return html`
+      <lustrous-sidebar width="340" label="Sessions navigation">
+        <lustrous-sidebar-header
+          label="Riptide"
+          logo-href="/"
+          @click=${(e: Event) => {
+            const path = e.composedPath();
+            const isBrandLink = path.some(
+              (node) => node instanceof HTMLAnchorElement && node.getAttribute('href') === '/',
+            );
+            if (isBrandLink) {
+              e.preventDefault();
+              this.activeSessionId = '';
+              this.drawerOpen = false;
+              Router.go('/');
+            }
+          }}
+        >
+          <lustrous-icon slot="logo" name="bolt" size="m" tone="primary"></lustrous-icon>
+        </lustrous-sidebar-header>
+
+        <lustrous-flex class="sidebar-controls" direction="column" gap="s">
+          <lustrous-search-bar
+            size="s"
+            variant="outlined"
+            placeholder="Filter sessions..."
+            .value=${this.searchQuery}
+            @input=${(e: Event) => {
+              const target = e.target as HTMLInputElement & { value: string };
+              this.searchQuery = target.value ?? '';
+            }}
+            @lustrous-clear=${() => {
+              this.searchQuery = '';
+            }}
+          ></lustrous-search-bar>
+
+          <lustrous-segmented-control
+            size="s"
+            label="Filter sessions"
+            .options=${filterOptions}
+            .value=${this.filterMode}
+            @lustrous-change=${(e: CustomEvent<{ value: string }>) => {
+              if (e.target !== e.currentTarget) return;
+              this.filterMode = e.detail.value as SessionFilter;
+            }}
+          ></lustrous-segmented-control>
+        </lustrous-flex>
+
+        <lustrous-sidebar-scroll-area>
+          <lustrous-sidebar-nav label="Recorded sessions">
+            <lustrous-sidebar-section heading="Sessions (${items.length})">
+              ${this.loading && this.sessions.length === 0
+                ? html`
+                    <lustrous-flex justify="center" padding="xl">
+                      <lustrous-spinner size="s" label="Loading sessions"></lustrous-spinner>
+                    </lustrous-flex>
+                  `
+                : this.error
+                  ? html`
+                      <lustrous-sidebar-message
+                        icon="error"
+                        heading="Unable to load sessions"
+                        description=${this.error}
+                      ></lustrous-sidebar-message>
+                    `
+                  : items.length === 0
+                    ? html`
+                        <lustrous-sidebar-message
+                          icon="search"
+                          heading="No matching sessions"
+                          description=${this.sessions.length === 0
+                            ? 'Run a Riptide session to see turns and screenshots here.'
+                            : 'Try clearing the search query or filter.'}
+                        ></lustrous-sidebar-message>
+                      `
+                    : items.map((s) => {
+                        const label = s.prompt ? s.prompt : s.id;
+                        const meta = s.turn_count
+                          ? `${s.turn_count}t`
+                          : s.timestamp
+                            ? formatTimestamp(s.timestamp)
+                            : '';
+                        const pill = s.webmcp_count ? 'WebMCP' : '';
+                        const badgeState =
+                          s.status === 'active'
+                            ? 'in-progress'
+                            : s.alert_count
+                              ? 'needs-input'
+                              : false;
+
+                        return html`
+                          <lustrous-sidebar-item
+                            icon=${s.webmcp_count ? 'plug' : 'timeline'}
+                            label=${label}
+                            ?active=${s.id === this.activeSessionId}
+                            .badge=${badgeState}
+                            pill-badge=${pill}
+                            meta=${meta}
+                            @click=${() => this._navigateToSession(s.id)}
+                          ></lustrous-sidebar-item>
+                        `;
+                      })}
+            </lustrous-sidebar-section>
+          </lustrous-sidebar-nav>
+        </lustrous-sidebar-scroll-area>
+      </lustrous-sidebar>
     `;
   }
 
-  static styles = css`
-    :host {
-      --md-sys-color-primary: #6750a4;
-      display: block;
-      height: 100vh;
-      font-family: 'Roboto', sans-serif;
-    }
-    .app-container {
-      display: flex;
-      flex-direction: column;
-      height: 100%;
-    }
-    header {
-      background: #fff;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-      z-index: 2;
-    }
-    .top-bar {
-      display: flex;
-      align-items: center;
-      padding: 8px 16px;
-      height: 56px;
-    }
-    .title {
-      font-size: 20px;
-      margin-left: 16px;
-    }
-    .spacer { flex: 1; }
-    main {
-      display: flex;
-      flex: 1;
-      overflow: hidden;
-    }
-    .sidebar {
-      width: 350px;
-      border-right: 1px solid #e0e0e0;
-      overflow-y: auto;
-      background: #fdfbff;
-    }
-    .content {
-      flex: 1;
-      overflow-y: auto;
-      padding: 24px;
-    }
-    md-list-item { cursor: pointer; }
-    .status-tag {
-      font-size: 0.7rem;
-      padding: 2px 6px;
-      border-radius: 4px;
-      margin-left: 8px;
-      text-transform: uppercase;
-      font-weight: 500;
-    }
-    .status-tag.active {
-      background: #e8f5e9;
-      color: #2e7d32;
-      border: 1px solid #2e7d32;
-    }
-    .status-tag.finished {
-      background: #f5f5f5;
-      color: #757575;
-      border: 1px solid #e0e0e0;
-    }
-  `;
+  protected override render() {
+    return html`
+      <lustrous-flex class="workspace" overflow="hidden" background="surface">
+        ${this.viewport.isShellMobile
+          ? html`
+              <lustrous-sidebar-drawer
+                .open=${this.drawerOpen}
+                @lustrous-toggle=${(e: CustomEvent<{ open: boolean }>) => {
+                  if (e.target !== e.currentTarget) return;
+                  this.drawerOpen = e.detail.open;
+                }}
+              >
+                ${this._renderSidebar()}
+              </lustrous-sidebar-drawer>
+            `
+          : this._renderSidebar()}
+
+        <lustrous-flex-item class="main-column" grow="1" min-width="0">
+          <lustrous-flex direction="column" height="full">
+            <lustrous-flex
+              align="center"
+              justify="space-between"
+              gap="m"
+              padding-block="s"
+              padding-inline="l"
+              border-bottom
+              background="surface-bright"
+            >
+              <lustrous-flex align="center" gap="s">
+                ${this.viewport.isShellMobile
+                  ? html`
+                      <lustrous-icon-button
+                        icon="menu"
+                        aria-label="Open sessions sidebar"
+                        @click=${() => (this.drawerOpen = true)}
+                      ></lustrous-icon-button>
+                    `
+                  : nothing}
+                <lustrous-text variant="headline-small" heading="1">
+                  Riptide Session Viewer
+                </lustrous-text>
+                <lustrous-badge tone="default">
+                  ${this.sessions.length}
+                </lustrous-badge>
+              </lustrous-flex>
+
+              <lustrous-flex align="center" gap="xs">
+                ${this.loading
+                  ? html`<lustrous-spinner size="xs" label="Refreshing sessions"></lustrous-spinner>`
+                  : nothing}
+                <lustrous-tooltip content="Theme: ${this.themePreference}">
+                  <lustrous-icon-button
+                    icon=${this._themeIcon()}
+                    aria-label="Cycle color theme (${this.themePreference})"
+                    @click=${this._cycleTheme}
+                  ></lustrous-icon-button>
+                </lustrous-tooltip>
+                <lustrous-tooltip content="Refresh sessions">
+                  <lustrous-icon-button
+                    icon="refresh"
+                    aria-label="Refresh sessions"
+                    ?disabled=${this.loading}
+                    @click=${() => void this.refreshSessions()}
+                  ></lustrous-icon-button>
+                </lustrous-tooltip>
+              </lustrous-flex>
+            </lustrous-flex>
+
+            <div id="outlet" class="content-outlet"></div>
+          </lustrous-flex>
+        </lustrous-flex-item>
+      </lustrous-flex>
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'session-viewer-app': SessionViewerApp;
+  }
 }
