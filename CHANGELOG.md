@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-20
+
+_Publishes Homebrew Cask (`brew install ghchinoy/tap/riptide`) alongside cross-platform GitHub Release binaries._
+
+### Fixed
+
+- **Homebrew Cask Token Template:** Use strict `{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}` syntax required by GoReleaser v2.20+ for publishing `Casks/riptide.rb` to `ghchinoy/homebrew-tap`.
+
 ## [0.2.1] - 2026-12-20
 
 _Release pipeline & CI fix publishing downloadable cross-platform binaries and Homebrew Cask metadata._
@@ -133,6 +141,7 @@ _The entries below predate structured versioning and use the original date/issue
 
 _See the [Unreleased] section above for the full Gemini 3.5 Flash upgrade landed on this date._
 
-[Unreleased]: https://github.com/ghchinoy/riptide/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/ghchinoy/riptide/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/ghchinoy/riptide/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/ghchinoy/riptide/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ghchinoy/riptide/compare/v0.1.0...v0.2.0

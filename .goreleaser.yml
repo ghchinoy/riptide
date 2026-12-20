@@ -93,12 +93,12 @@ homebrew_casks:
   - name: riptide
     binaries:
       - riptide
-    skip_upload: '{{ if index .Env "HOMEBREW_TAP_GITHUB_TOKEN" }}false{{ else }}true{{ end }}'
+    skip_upload: auto
     repository:
       owner: ghchinoy
       name: homebrew-tap
       branch: main
-      token: '{{ if index .Env "HOMEBREW_TAP_GITHUB_TOKEN" }}{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}{{ end }}'
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     directory: Casks
     homepage: "https://github.com/ghchinoy/riptide"
     description: "A Gemini agent harness for browser computer use and WebMCP"
