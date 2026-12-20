@@ -126,7 +126,8 @@ func initViper() {
 	// or via --model / --thinking-budget flags changes the model actually
 	// used for GenerateContent calls.
 	viper.SetDefault("model.name", computer.DefaultModelName)
-	viper.SetDefault("model.thinking_budget", 8192)
+	viper.SetDefault("model.thinking_level", computer.DefaultThinkingLevel)
+	viper.SetDefault("model.thinking_budget", 0)
 	viper.SetDefault("browser.attach_url", "")
 	viper.SetDefault("browser.tab_id", "")
 	viper.SetDefault("browser.tab_url_match", "")

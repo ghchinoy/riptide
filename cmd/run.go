@@ -94,7 +94,7 @@ func init() {
 	f.Bool("debug-screenshots", false, "Save full-page turn_N_full.png screenshots (slow on tall SPAs, useful for debugging)")
 	f.String("model", "", "Gemini model to use for computer use (empty = use config/model.name, default: "+computer.DefaultModelName+")")
 	f.Int("thinking-budget", 0, "Token budget for internal reasoning (0 = use config/model.thinking_budget)")
-	f.String("thinking-level", "", "Thinking level for internal reasoning (MINIMAL | LOW | MEDIUM | HIGH)")
+	f.String("thinking-level", "", "Thinking level for internal reasoning (MINIMAL | LOW | MEDIUM | HIGH | XHIGH)")
 	f.String("attach", "", "CDP endpoint of an already-running Chrome instance to attach to (e.g. http://localhost:9222)")
 	f.String("tab-id", "", "Target ID of a specific open tab to attach to (requires --attach)")
 	f.String("tab-url-match", "", "Substring match to pick an open tab by URL (requires --attach)")
@@ -167,6 +167,12 @@ func runSession(cmd *cobra.Command, _ []string) error {
 
 	if flags.Changed("thinking-budget") && flags.Changed("thinking-level") {
 		return fmt.Errorf("cannot specify both --thinking-budget and --thinking-level; choose one")
+	}
+	// Avoid sending both config-file thinking_budget and thinking_level together.
+	if flags.Changed("thinking-budget") {
+		thinkingLevel = ""
+	} else if thinkingLevel != "" {
+		thinkingBudget = 0
 	}
 	if tabID != "" && tabURLMatch != "" {
 		return fmt.Errorf("cannot specify both --tab-id and --tab-url-match; choose one")

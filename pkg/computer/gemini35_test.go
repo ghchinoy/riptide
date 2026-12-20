@@ -262,3 +262,71 @@ func TestPruneOldScreenshots_KeepsMaxScreenshots(t *testing.T) {
 		t.Errorf("after pruneOldScreenshots(max=2): got %d screenshots, want 2", screenshotCount)
 	}
 }
+
+func TestBuildThinkingConfig(t *testing.T) {
+	tests := []struct {
+		name       string
+		model      string
+		level      string
+		budget     int32
+		wantLevel  genai.ThinkingLevel
+		wantBudget int32
+	}{
+		{
+			name:      "helium_with_legacy_default_budget_uses_level",
+			model:     "gemini-helium",
+			level:     "",
+			budget:    8192,
+			wantLevel: genai.ThinkingLevelLow,
+		},
+		{
+			name:      "helium_explicit_level_ignores_budget",
+			model:     "gemini-helium",
+			level:     "high",
+			budget:    8192,
+			wantLevel: genai.ThinkingLevelHigh,
+		},
+		{
+			name:      "gemini4_neon_large_budget_maps_high",
+			model:     "gemini-4-neon",
+			level:     "",
+			budget:    16384,
+			wantLevel: genai.ThinkingLevelHigh,
+		},
+		{
+			name:      "gemini38_flash_default_uses_low",
+			model:     "gemini-3.8-flash",
+			level:     "",
+			budget:    0,
+			wantLevel: genai.ThinkingLevelLow,
+		},
+		{
+			name:       "legacy_35_flash_keeps_budget",
+			model:      "gemini-3.5-flash",
+			level:      "",
+			budget:     4096,
+			wantBudget: 4096,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := buildThinkingConfig(tc.model, tc.level, tc.budget)
+			if !got.IncludeThoughts {
+				t.Errorf("buildThinkingConfig(%q, %q, %d).IncludeThoughts = false, want true", tc.model, tc.level, tc.budget)
+			}
+			if tc.wantLevel != "" {
+				if got.ThinkingLevel != tc.wantLevel {
+					t.Errorf("buildThinkingConfig(%q, %q, %d).ThinkingLevel = %q, want %q", tc.model, tc.level, tc.budget, got.ThinkingLevel, tc.wantLevel)
+				}
+				if got.ThinkingBudget != nil {
+					t.Errorf("buildThinkingConfig(%q, %q, %d).ThinkingBudget = %d, want nil", tc.model, tc.level, tc.budget, *got.ThinkingBudget)
+				}
+			} else {
+				if got.ThinkingBudget == nil || *got.ThinkingBudget != tc.wantBudget {
+					t.Errorf("buildThinkingConfig(%q, %q, %d).ThinkingBudget = %v, want %d", tc.model, tc.level, tc.budget, got.ThinkingBudget, tc.wantBudget)
+				}
+			}
+		})
+	}
+}

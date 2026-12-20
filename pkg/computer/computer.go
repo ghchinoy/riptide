@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/chromedp/cdproto/target"
@@ -37,12 +38,61 @@ import (
 // the actual model used for a given run is passed into Run() explicitly.
 const DefaultModelName = "gemini-helium"
 
-// DefaultThinkingBudget is the default token budget allocated for the
-// model's internal reasoning on each turn. 8192 tokens supports complex
-// multi-step planning without excessive latency. It is used as the default
-// value for the "model.thinking_budget" config key; the actual budget used
-// for a given run is passed into Run() explicitly.
+// DefaultThinkingLevel is the default reasoning level for current Gemini
+// models (gemini-helium, gemini-4-*, gemini-3.8-*), which use ThinkingLevel
+// instead of ThinkingBudget.
+const DefaultThinkingLevel = "LOW"
+
+// DefaultThinkingBudget is retained for legacy 2.5/3.5 models that accept a
+// numeric token budget. Current models automatically use ThinkingLevel.
 const DefaultThinkingBudget = int32(8192)
+
+// modelRequiresThinkingLevel reports whether modelName rejects numeric
+// ThinkingBudget and requires ThinkingLevel instead (Gemini Helium, 4-series,
+// and 3.8+ models).
+func modelRequiresThinkingLevel(modelName string) bool {
+	m := strings.ToLower(strings.TrimSpace(modelName))
+	if m == "" {
+		return true
+	}
+	// Legacy 2.5 and 3.0–3.6 models still accept numeric ThinkingBudget.
+	for _, legacyPrefix := range []string{"gemini-2.", "gemini-3.0", "gemini-3.1", "gemini-3.5", "gemini-3.6"} {
+		if strings.HasPrefix(m, legacyPrefix) {
+			return false
+		}
+	}
+	return true
+}
+
+// buildThinkingConfig constructs a valid genai.ThinkingConfig for modelName,
+// never sending both ThinkingLevel and ThinkingBudget simultaneously, and
+// automatically translating legacy ThinkingBudget configs to ThinkingLevel for
+// models that do not support numeric budgets.
+func buildThinkingConfig(modelName, thinkingLevel string, thinkingBudget int32) *genai.ThinkingConfig {
+	tc := &genai.ThinkingConfig{
+		IncludeThoughts: true,
+	}
+	if lvl := strings.ToUpper(strings.TrimSpace(thinkingLevel)); lvl != "" {
+		tc.ThinkingLevel = genai.ThinkingLevel(lvl)
+		return tc
+	}
+	if modelRequiresThinkingLevel(modelName) {
+		switch {
+		case thinkingBudget <= 0 || thinkingBudget <= 2048 || thinkingBudget == DefaultThinkingBudget:
+			tc.ThinkingLevel = genai.ThinkingLevel(DefaultThinkingLevel)
+		case thinkingBudget <= 8192:
+			tc.ThinkingLevel = genai.ThinkingLevelMedium
+		default:
+			tc.ThinkingLevel = genai.ThinkingLevelHigh
+		}
+		return tc
+	}
+	if thinkingBudget <= 0 {
+		thinkingBudget = DefaultThinkingBudget
+	}
+	tc.ThinkingBudget = int32Ptr(thinkingBudget)
+	return tc
+}
 
 // systemInstructionText defines the agent persona and operating constraints.
 // Separating this from the user's task prompt is the recommended pattern for
@@ -216,9 +266,6 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	}
 	thinkingLevel := opts.ThinkingLevel
 	thinkingBudget := opts.ThinkingBudget
-	if thinkingBudget == 0 && thinkingLevel == "" {
-		thinkingBudget = DefaultThinkingBudget
-	}
 	maxTurns := opts.MaxTurns
 	if maxTurns == 0 {
 		maxTurns = 20
@@ -367,11 +414,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				},
 			},
 		},
-		ThinkingConfig: &genai.ThinkingConfig{
-			// Return thought tokens in the response so they can be surfaced in
-			// the TUI and session logs for debugging and transparency.
-			IncludeThoughts: true,
-		},
+		ThinkingConfig: buildThinkingConfig(modelName, thinkingLevel, thinkingBudget),
 		SafetySettings: []*genai.SafetySetting{
 			{
 				Category:  genai.HarmCategoryHateSpeech,
@@ -390,13 +433,6 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				Threshold: genai.HarmBlockThresholdBlockNone,
 			},
 		},
-	}
-
-	if thinkingLevel != "" {
-		config.ThinkingConfig.ThinkingLevel = genai.ThinkingLevel(thinkingLevel)
-	}
-	if thinkingBudget > 0 {
-		config.ThinkingConfig.ThinkingBudget = int32Ptr(thinkingBudget)
 	}
 
 	// Add any custom skills to the tools schema (omitting WebMCP meta-tools when
