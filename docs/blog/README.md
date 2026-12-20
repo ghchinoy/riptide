@@ -1,4 +1,6 @@
-# Blog Post Series: Building Production-Grade Computer Use Agents with Gemini 3.5 Flash
+# Blog Post Series: Building Production-Grade Computer Use Agents with Gemini (Archive)
+
+> **Preservation Notice (2026-12):** The drafts and published posts in `docs/blog/` are preserved intact as a historical archive of the June 2026 Gemini 2.5 → 3.5 Flash series. New/future writeups (e.g., multi-model Gemini Helium / 4-series benchmarks and viewport grounding findings) are tracked as `bd` tasks under `riptide-r2k`.
 
 A six-part series covering Riptide's development, architecture, and evaluation — intended for the Gemini developer community and the broader agent engineering audience.
 

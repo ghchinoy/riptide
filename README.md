@@ -1,12 +1,12 @@
-# Riptide: A Gemini 3.5 Flash Agent Harness in Go
+# Riptide: A Gemini Agent Harness in Go
 
-*The scaffolding that connects Gemini 3.5 Flash's built-in computer use to a real browser — so agents can see, reason, and act on the web.*
+*The scaffolding that connects Gemini's built-in computer use to a real browser — so agents can see, reason, and act on the web.*
 
-![System Architecture](docs/interaction_infographic_v3.webp)
+![System Architecture](docs/interaction_infographic_v4.webp)
 
 ## Overview
 
-**Riptide** is a Go implementation of an **agent harness** for **Gemini 3.5 Flash** with its built-in computer use tool.
+**Riptide** is a Go implementation of an **agent harness** for **Gemini** with its built-in computer use tool (defaulting to `gemini-helium`).
 
 An agent harness is the software scaffolding around a foundation model: it determines which tools are exposed to the model, manages the observation–reason–act loop, handles context and state across turns, executes actions in the environment, and enforces safety policies. Riptide does all of this specifically for browser-based computer use — bridging Gemini's vision and reasoning to a real headless Chrome instance via `chromedp`.
 
@@ -21,15 +21,15 @@ While usable out-of-the-box as a general-purpose web agent, it is designed to be
 The harness implements a continuous **Observe-Reason-Act** loop. Each turn, the harness is responsible for assembling the observation (screenshot + accessibility tree), managing context (history pruning), dispatching the model call, executing the returned action, and deciding when to stop.
 
 1.  **Observe:** `chromedp` (Headless Chrome) renders the page and captures a screenshot. The Chrome Accessibility Tree is injected alongside it for semantic grounding.
-2.  **Reason:** **Gemini 3.5 Flash (Vertex AI)** analyzes the observation with a `SystemInstruction`-defined agent persona. Internal chain-of-thought reasoning (`ThinkingConfig`, 8 192-token budget) improves multi-step planning on complex tasks.
+2.  **Reason:** **Gemini (Vertex AI)** analyzes the observation with a `SystemInstruction`-defined agent persona. Internal chain-of-thought reasoning (`ThinkingConfig` / `ThinkingLevel`) improves multi-step planning on complex tasks.
 3.  **Act:** The `Executor` translates the model's `FunctionCall` into low-level browser events (`MouseClickXY`, `KeyEvent`, `Scroll`), with heuristics like Euclidean Aim Assist to compensate for coordinate imprecision.
 4.  **Loop:** The action result and a fresh screenshot are returned to the model as a `FunctionResponse`, driving the next turn. The harness prunes old screenshots to stay within the context window and auto-terminates on prompt injection detection.
 
 ## Prerequisites
 
-*   **Go 1.25+**
+*   **Go 1.27+**
 *   **Google Cloud Project** with Vertex AI API enabled.
-*   **Gemini 3.5 Flash** access via Vertex AI (generally available; no allowlist required).
+*   **Gemini** Computer Use access via Vertex AI (default: `gemini-helium`; also validated with `gemini-4-neon`, `gemini-4-carbon`, and `gemini-3.8-flash` on the `global` endpoint).
 *   **Chrome/Chromium** installed (for `chromedp`).
 *   **FFmpeg** (optional, for generating session GIFs).
 
@@ -42,7 +42,7 @@ Riptide looks for configuration (environment variables) in the following order:
 **Required Variables:**
 ```bash
 GOOGLE_CLOUD_PROJECT="your-project-id"
-GOOGLE_CLOUD_LOCATION="us-central1"
+GOOGLE_CLOUD_LOCATION="global"
 ```
 
 ## Quick Start
@@ -118,14 +118,14 @@ For a comprehensive matrix of every tool, alias, and capability, see the [Riptid
 | `-tui` | `true` | Use the interactive Terminal UI. |
 | `-quit-on-exit` | `false` | Automatically exit the TUI when the session finishes. |
 | `-gif` | `false` | Generate a `session.gif` replay of the run. |
-| `-max-turns` | `10` | Hard limit on the number of turns to prevent runaway costs. |
+| `-max-turns` | `20` | Hard limit on the number of turns to prevent runaway costs. |
 | `-max-screenshots` | `3` | Number of recent screenshots to keep in history context. Lower values save tokens. |
 | `-sessions-dir` | `sessions` | Directory to store session logs and screenshots. |
 | `-high-contrast`| `false` | Use a high-contrast theme for the TUI (improves accessibility). |
 | `-user-agent` | (Chrome/macOS) | Custom User Agent string to use for the browser session. |
 | `-transparent-ua`| `true` | Append Riptide identification to the User Agent (polite mode). |
 | `-axt` | `true` | Capture and inject the Accessibility Tree (AXTree) for semantic reasoning. |
-| `-model` | `gemini-3.5-flash` | Gemini model to use for computer use. Overrides the `model.name` config key for this run only. Only models that speak the Gemini 3.5 Flash native computer-use function-call dialect are supported (older preview models like `gemini-2.5-computer-use-preview-10-2025` use a different, unsupported dialect and will print a warning). |
+| `-model` | `gemini-helium` | Gemini model to use for computer use. Overrides the `model.name` config key for this run only. Supports native Gemini Computer Use models (`gemini-helium`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash`); legacy preview and deprecated 3.5 models print a warning. |
 | `-thinking-budget` | `8192` | Token budget for the model's internal reasoning per turn. Overrides the `model.thinking_budget` config key for this run only. |
 | `-attach` | (none) | CDP URL of a running Chrome instance to attach to (e.g. `http://localhost:9222`). |
 | `-tab-id` | (none) | Target ID of a specific open tab to attach to (requires `--attach`). |
@@ -218,7 +218,7 @@ Riptide is structured around the six runtime responsibilities of an agent harnes
 | **Verification** | Post-action screenshot, DOM content log, `IsToolKnown` guard |
 
 **Core dependencies:**
-*   `google.golang.org/genai` v1.62.0: Official Go SDK for Gemini (Vertex AI backend).
+*   `google.golang.org/genai` v1.85.0: Official Go SDK for Gemini (Vertex AI backend).
 *   `github.com/chromedp/chromedp`: High-performance Chrome DevTools Protocol client.
 
 ## Documentation

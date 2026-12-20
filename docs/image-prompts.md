@@ -6,7 +6,19 @@ A log of prompts used to generate illustrations for Riptide documentation and bl
 
 The header images use a consistent aesthetic: **minimal flat design, soft blues and greens, white background, tech blog scale (16:9), no text labels in the image itself**. Alt text and captions carry the descriptive load; the image handles the visual mood.
 
-Model: `gemini-3.1-flash-image-preview` (NanoBanana) via MCP, converted PNG → WebP with `cwebp -q 90`.
+Model: `gemini-3.1-flash-image-preview` / `gemini-nano-banana-2.1` (NanoBanana) via MCP, converted PNG → WebP with `cwebp -q 90`.
+
+---
+
+## Hero Architecture Infographic (Evergreen v4)
+
+**Output:** `docs/interaction_infographic_v4.webp`  
+**Input Reference:** `docs/interaction_infographic_v3.webp`  
+**Model:** `gemini-nano-banana-2.1` (`2K`, `16:9`)  
+**Generated:** 2026-12-20
+
+**Prompt:**
+> Edit this exact technical architecture diagram with minimal changes, keeping the exact same layout, colors, icons, arrows, grid background, typography, and all other text identical. Make ONLY two text changes: 1) Change the top-left dark blue title from 'Gemini 3.5 Flash Agent Harness' to 'Gemini Agent Harness'. 2) Inside the dashed 'External Services' box on the right, change the label below the purple Gemini icon from 'Gemini 3.5 Flash (Vertex AI)' to 'Gemini (Vertex AI)'. Keep every other word, arrow, number (1 through 6), and icon completely unchanged and crisp.
 
 ---
 
