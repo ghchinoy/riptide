@@ -200,7 +200,7 @@ func runSession(cmd *cobra.Command, _ []string) error {
 	}
 
 	// Create GenAI client.
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{

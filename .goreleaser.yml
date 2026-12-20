@@ -1,0 +1,105 @@
+# GoReleaser v2 configuration for Riptide.
+# Run locally: goreleaser release --snapshot --clean
+# Docs: https://goreleaser.com/customization/
+version: 2
+
+project_name: riptide
+
+before:
+  hooks:
+    - go mod tidy
+    - go mod verify
+
+builds:
+  - id: riptide
+    main: .
+    binary: riptide
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    env:
+      - CGO_ENABLED=0
+    ldflags:
+      - -s -w
+      - -X github.com/ghchinoy/riptide/cmd.Version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: riptide
+    builds:
+      - riptide
+    name_template: "riptide_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format: tar.gz
+    # Windows would use zip, but we're not targeting it.
+    files:
+      - LICENSE
+      - README.md
+      - scripts/install.sh
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+changelog:
+  sort: asc
+  use: github
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - "^Merge "
+  groups:
+    - title: "New Features"
+      regexp: "^feat"
+      order: 0
+    - title: "Bug Fixes"
+      regexp: "^fix"
+      order: 1
+    - title: "Performance"
+      regexp: "^perf"
+      order: 2
+    - title: "Other Changes"
+      order: 999
+
+release:
+  github:
+    owner: ghchinoy
+    name: riptide
+  draft: false
+  prerelease: auto
+  name_template: "v{{ .Version }}"
+  header: |
+    ## Riptide {{ .Tag }}
+
+    A Gemini agent harness for browser computer use.
+
+    **Install:**
+    ```sh
+    curl -fsSL https://raw.githubusercontent.com/ghchinoy/riptide/main/scripts/install.sh | sh
+    ```
+  footer: |
+    **Full Changelog:** https://github.com/ghchinoy/riptide/compare/{{ .PreviousTag }}...{{ .Tag }}
+
+brews:
+  - name: riptide
+    repository:
+      owner: ghchinoy
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Formula
+    homepage: "https://github.com/ghchinoy/riptide"
+    description: "A Gemini agent harness for browser computer use"
+    license: "Apache-2.0"
+    commit_author:
+      name: goreleaserbot
+      email: bot@goreleaser.com
+    commit_msg_template: "Brew formula update for riptide version {{ .Tag }}"
+    install: |
+      bin.install "riptide"
+    test: |
+      system "#{bin}/riptide", "--version"

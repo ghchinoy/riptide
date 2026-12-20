@@ -1,0 +1,199 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package viewer
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func setupViewerFixture(t *testing.T) (string, http.Handler) {
+	t.Helper()
+	dir := t.TempDir()
+
+	// Create minimal frontend/dist fixture.
+	assetsDir := filepath.Join(dir, "frontend", "dist", "assets")
+	if err := os.MkdirAll(assetsDir, 0755); err != nil {
+		t.Fatalf("MkdirAll(%q) failed: %v", assetsDir, err)
+	}
+	spaHTML := "<!doctype html><title>Riptide SPA</title><session-viewer-app></session-viewer-app>"
+	if err := os.WriteFile(filepath.Join(dir, "frontend", "dist", "index.html"), []byte(spaHTML), 0644); err != nil {
+		t.Fatalf("WriteFile(index.html) failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "app.js"), []byte("console.log('ok');"), 0644); err != nil {
+		t.Fatalf("WriteFile(app.js) failed: %v", err)
+	}
+
+	// Create a sample session with log and screenshot.
+	sessDir := filepath.Join(dir, "sessions", "sess-001", "screenshots")
+	if err := os.MkdirAll(sessDir, 0755); err != nil {
+		t.Fatalf("MkdirAll(%q) failed: %v", sessDir, err)
+	}
+	sampleLog := strings.Join([]string{
+		"2026/12/20 10:00:00 [log] Prompt: Click the button <nil>",
+		"2026/12/20 10:00:01 [status] Turn 1/20: Sending request... <nil>",
+		"2026/12/20 10:00:02 [thinking] Locating target button <nil>",
+		"2026/12/20 10:00:02 [action] Tool Call: click <nil>",
+		"2026/12/20 10:00:03 [raw] Model Response {\"ok\":true} <nil>",
+		"2026/12/20 10:00:04 [status] Session Finished. <nil>",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "sessions", "sess-001", "session.log"), []byte(sampleLog), 0644); err != nil {
+		t.Fatalf("WriteFile(session.log) failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, "turn_1_post.png"), []byte("fakepng"), 0644); err != nil {
+		t.Fatalf("WriteFile(turn_1_post.png) failed: %v", err)
+	}
+
+	srv := &Server{hub: NewHub()}
+	return dir, srv.routes(dir)
+}
+
+func TestViewerRoutes_ListAndGetSession(t *testing.T) {
+	_, handler := setupViewerFixture(t)
+
+	// List sessions
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/sessions status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	var sessions []Session
+	if err := json.Unmarshal(rec.Body.Bytes(), &sessions); err != nil {
+		t.Fatalf("json.Unmarshal(/api/v1/sessions) failed: %v", err)
+	}
+	if len(sessions) != 1 {
+		t.Fatalf("len(GET /api/v1/sessions) = %d, want 1", len(sessions))
+	}
+	if sessions[0].ID != "sess-001" || sessions[0].Status != "finished" || sessions[0].Prompt != "Click the button" {
+		t.Errorf("GET /api/v1/sessions[0] = %+v, want ID=sess-001 Status=finished Prompt=%q", sessions[0], "Click the button")
+	}
+
+	// Get session details
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/sessions/sess-001", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/sessions/sess-001 status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	var detail struct {
+		Session
+		Logs []string         `json:"logs"`
+		Raw  []map[string]any `json:"raw"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("json.Unmarshal(/api/v1/sessions/sess-001) failed: %v", err)
+	}
+	if len(detail.Turns) != 1 {
+		t.Fatalf("len(GET /api/v1/sessions/sess-001.Turns) = %d, want 1", len(detail.Turns))
+	}
+	if detail.Turns[0].Action != "click" {
+		t.Errorf("GET /api/v1/sessions/sess-001.Turns[0].Action = %q, want %q", detail.Turns[0].Action, "click")
+	}
+	if len(detail.Raw) != 1 {
+		t.Errorf("len(GET /api/v1/sessions/sess-001.Raw) = %d, want 1", len(detail.Raw))
+	}
+}
+
+func TestViewerRoutes_SPAFallbackAndAssets(t *testing.T) {
+	_, handler := setupViewerFixture(t)
+
+	tests := []struct {
+		name       string
+		path       string
+		wantStatus int
+		wantBody   string
+	}{
+		{
+			name:       "root_serves_spa",
+			path:       "/",
+			wantStatus: http.StatusOK,
+			wantBody:   "<session-viewer-app>",
+		},
+		{
+			name:       "deep_link_session_serves_spa",
+			path:       "/sessions/sess-001",
+			wantStatus: http.StatusOK,
+			wantBody:   "<session-viewer-app>",
+		},
+		{
+			name:       "unknown_ui_route_serves_spa",
+			path:       "/settings/profile",
+			wantStatus: http.StatusOK,
+			wantBody:   "<session-viewer-app>",
+		},
+		{
+			name:       "unknown_api_route_returns_404",
+			path:       "/api/v1/does-not-exist",
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "missing_session_returns_404",
+			path:       "/api/v1/sessions/missing-id",
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "static_asset_served",
+			path:       "/assets/app.js",
+			wantStatus: http.StatusOK,
+			wantBody:   "console.log('ok');",
+		},
+		{
+			name:       "session_screenshot_served",
+			path:       "/sessions/sess-001/screenshots/turn_1_post.png",
+			wantStatus: http.StatusOK,
+			wantBody:   "fakepng",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Errorf("GET %q status = %d, want %d", tc.path, rec.Code, tc.wantStatus)
+			}
+			if tc.wantBody != "" && !strings.Contains(rec.Body.String(), tc.wantBody) {
+				t.Errorf("GET %q body = %q, want substring %q", tc.path, rec.Body.String(), tc.wantBody)
+			}
+		})
+	}
+}
+
+func TestViewerRoutes_EmptySessionsDir(t *testing.T) {
+	dir := t.TempDir()
+	srv := &Server{hub: NewHub()}
+	handler := srv.routes(dir)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/sessions (empty dir) status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Errorf("GET /api/v1/sessions (empty dir) body = %q, want %q", rec.Body.String(), "[]")
+	}
+}

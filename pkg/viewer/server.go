@@ -74,6 +74,16 @@ func BroadcastEvent(sessionID string, payload []byte) {
 // Start initializes and runs the session viewer web server.
 func (s *Server) Start() error {
 	utils.LoadConfig()
+	workDir, _ := os.Getwd()
+	r := s.routes(workDir)
+
+	fmt.Printf("Session Viewer backend listening on %s\n", s.port)
+	return http.ListenAndServe(s.port, r)
+}
+
+// routes constructs the chi HTTP router rooted at workDir (expecting
+// sessions/ and frontend/dist/ beneath workDir).
+func (s *Server) routes(workDir string) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
@@ -83,45 +93,45 @@ func (s *Server) Start() error {
 		AllowedHeaders: []string{"Accept", "Content-Type"},
 	}))
 
-	workDir, _ := os.Getwd()
 	sessionsBaseDir := filepath.Join(workDir, "sessions")
-	spaIndex := filepath.Join(workDir, "frontend/dist/index.html")
+	spaIndex := filepath.Join(workDir, "frontend", "dist", "index.html")
 
-	// Helper to serve the SPA index
+	// Helper to serve the SPA index.
 	serveSPA := func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, spaIndex)
 	}
 
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Get("/sessions", listSessions)
-		r.Get("/sessions/{id}", getSession)
+		r.Get("/sessions", listSessionsHandler(sessionsBaseDir))
+		r.Get("/sessions/{id}", getSessionHandler(sessionsBaseDir))
 		r.Get("/sessions/{id}/stream", s.serveWs) // WebSocket endpoint
 
-		// Serve sessions content (logs, screenshots) under API
+		// Serve sessions content (logs, screenshots) under API.
 		r.Handle("/sessions/*", http.StripPrefix("/api/v1/sessions/", http.FileServer(http.Dir(sessionsBaseDir))))
 	})
 
-	// Serve sessions at root too for direct asset access if needed by frontend
+	// Serve sessions at root too for direct asset access if needed by frontend.
 	r.Get("/sessions/*", func(w http.ResponseWriter, r *http.Request) {
 		rctx := chi.RouteContext(r.Context())
 		pathPrefix := strings.TrimSuffix(rctx.RoutePattern(), "/*")
 
-		// check if file exists and is not a dir
-		file := filepath.Join(sessionsBaseDir, chi.URLParam(r, "*"))
+		// Check if file exists and is not a dir.
+		relPath := filepath.Clean("/" + chi.URLParam(r, "*"))
+		file := filepath.Join(sessionsBaseDir, relPath)
 		if info, err := os.Stat(file); err == nil && !info.IsDir() {
 			fs := http.StripPrefix(pathPrefix, http.FileServer(http.Dir(sessionsBaseDir)))
 			fs.ServeHTTP(w, r)
 			return
 		}
 
-		// If it's a directory (like a trailing slash URL) or doesn't exist, serve the SPA
+		// If it's a directory (like a trailing slash URL) or doesn't exist, serve the SPA.
 		serveSPA(w, r)
 	})
 
-	// Serve Static Assets
-	r.Handle("/assets/*", http.StripPrefix("/assets/", http.FileServer(http.Dir(filepath.Join(workDir, "frontend/dist/assets")))))
+	// Serve static assets.
+	r.Handle("/assets/*", http.StripPrefix("/assets/", http.FileServer(http.Dir(filepath.Join(workDir, "frontend", "dist", "assets")))))
 
-	// SPA Routing fallback for everything else (like the root /)
+	// SPA routing fallback for everything else (like the root /).
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api") {
 			http.NotFound(w, r)
@@ -130,174 +140,173 @@ func (s *Server) Start() error {
 		serveSPA(w, r)
 	})
 
-	fmt.Printf("Session Viewer backend listening on %s\n", s.port)
-	return http.ListenAndServe(s.port, r)
+	return r
 }
 
-func listSessions(w http.ResponseWriter, r *http.Request) {
-	entries, err := os.ReadDir("sessions")
-	if err != nil {
-		if os.IsNotExist(err) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte("[]"))
+func listSessionsHandler(sessionsBaseDir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		entries, err := os.ReadDir(sessionsBaseDir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte("[]"))
+				return
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
 
-	var sessions []Session
+		sessions := make([]Session, 0)
 
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-
-		id := entry.Name()
-		logPath := filepath.Join("sessions", id, "session.log")
-
-		if _, err := os.Stat(logPath); os.IsNotExist(err) {
-			continue
-		}
-
-		info, _ := entry.Info()
-
-		// Peek at the log to get the prompt
-		prompt, status := peekMetadata(logPath)
-
-		sessions = append(sessions, Session{
-			ID:        id,
-			Timestamp: info.ModTime(),
-			Prompt:    prompt,
-			LogPath:   "session.log",
-			Status:    status,
-		})
-	}
-	// Sort by newest first
-	sort.Slice(sessions, func(i, j int) bool {
-		return sessions[i].Timestamp.After(sessions[j].Timestamp)
-	})
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(sessions)
-}
-
-func getSession(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	logPath := filepath.Join("sessions", id, "session.log")
-
-	if _, err := os.Stat(logPath); os.IsNotExist(err) {
-		http.Error(w, "Session not found", http.StatusNotFound)
-		return
-	}
-
-	session := Session{
-		ID: id,
-	}
-
-	file, err := os.Open(logPath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	defer func() { _ = file.Close() }()
-
-	var turns []Turn
-	var currentTurn *Turn
-	var sessionLogs []string
-	var sessionRaw []map[string]any
-
-	scanner := bufio.NewScanner(file)
-	turnRe := regexp.MustCompile(`\[status\] Turn (\d+)/`)
-	promptRe := regexp.MustCompile(`\[log\] Prompt: (.+)`)
-	thinkingRe := regexp.MustCompile(`\[thinking\] (.+)`)
-	actionRe := regexp.MustCompile(`\[action\] Tool Call: (.+)`)
-	logRe := regexp.MustCompile(`\[log\] (.+)`)
-	rawRe := regexp.MustCompile(`\[raw\] (.*?)\s*(\{.*\}|\[.*\]|&?\{.*)`)
-
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		if m := promptRe.FindStringSubmatch(line); len(m) > 1 {
-			session.Prompt = strings.TrimSuffix(m[1], " <nil>")
-		}
-
-		if m := logRe.FindStringSubmatch(line); len(m) > 1 {
-			// Don't duplicate the prompt log
-			if !strings.HasPrefix(m[1], "Prompt:") {
-				sessionLogs = append(sessionLogs, strings.TrimSuffix(m[1], " <nil>"))
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
 			}
-		}
 
-		if m := rawRe.FindStringSubmatch(line); len(m) > 2 {
-			title := strings.TrimSpace(m[1])
-			contentStr := strings.TrimSuffix(m[2], " <nil>")
+			id := entry.Name()
+			logPath := filepath.Join(sessionsBaseDir, id, "session.log")
 
-			var parsedData any
-			if err := json.Unmarshal([]byte(contentStr), &parsedData); err == nil {
-				// It's valid JSON
-				sessionRaw = append(sessionRaw, map[string]any{
-					"title": title,
-					"data":  parsedData,
-				})
-			} else {
-				// Fallback to raw string
-				sessionRaw = append(sessionRaw, map[string]any{
-					"title": title,
-					"data":  contentStr,
-				})
+			if _, err := os.Stat(logPath); os.IsNotExist(err) {
+				continue
 			}
-		} else if m := regexp.MustCompile(`\[raw\] (.+)`).FindStringSubmatch(line); len(m) > 1 {
-			// Fallback for older logs without JSON
-			sessionRaw = append(sessionRaw, map[string]any{
-				"title": "Raw Event",
-				"data":  strings.TrimSuffix(m[1], " <nil>"),
+
+			info, _ := entry.Info()
+
+			// Peek at the log to get the prompt.
+			prompt, status := peekMetadata(logPath)
+
+			sessions = append(sessions, Session{
+				ID:        id,
+				Timestamp: info.ModTime(),
+				Prompt:    prompt,
+				LogPath:   "session.log",
+				Status:    status,
 			})
 		}
+		// Sort by newest first.
+		sort.Slice(sessions, func(i, j int) bool {
+			return sessions[i].Timestamp.After(sessions[j].Timestamp)
+		})
 
-		if m := turnRe.FindStringSubmatch(line); len(m) > 1 {
-			idx, _ := strconv_atoi(m[1])
-			if currentTurn != nil {
-				turns = append(turns, *currentTurn)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(sessions)
+	}
+}
+
+func getSessionHandler(sessionsBaseDir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		if id == "" || filepath.Base(id) != id || id == "." || id == ".." {
+			http.Error(w, "Invalid session ID", http.StatusBadRequest)
+			return
+		}
+		logPath := filepath.Join(sessionsBaseDir, id, "session.log")
+
+		if _, err := os.Stat(logPath); os.IsNotExist(err) {
+			http.Error(w, "Session not found", http.StatusNotFound)
+			return
+		}
+
+		session := Session{
+			ID: id,
+		}
+
+		file, err := os.Open(logPath)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer func() { _ = file.Close() }()
+
+		var turns []Turn
+		var currentTurn *Turn
+		var sessionLogs []string
+		var sessionRaw []map[string]any
+
+		scanner := bufio.NewScanner(file)
+		turnRe := regexp.MustCompile(`\[status\] Turn (\d+)/`)
+		promptRe := regexp.MustCompile(`\[log\] Prompt: (.+)`)
+		thinkingRe := regexp.MustCompile(`\[thinking\] (.+)`)
+		actionRe := regexp.MustCompile(`\[action\] Tool Call: (.+)`)
+		logRe := regexp.MustCompile(`\[log\] (.+)`)
+		rawRe := regexp.MustCompile(`\[raw\] (.*?)\s*(\{.*\}|\[.*\]|&?\{.*)`)
+
+		for scanner.Scan() {
+			line := scanner.Text()
+
+			if m := promptRe.FindStringSubmatch(line); len(m) > 1 {
+				session.Prompt = strings.TrimSuffix(m[1], " <nil>")
 			}
-			currentTurn = &Turn{
-				Index:      idx,
-				Thinking:   []string{},
-				Screenshot: fmt.Sprintf("screenshots/turn_%d_post.png", idx),
-				FullPage:   fmt.Sprintf("screenshots/turn_%d_full.png", idx),
+
+			if m := logRe.FindStringSubmatch(line); len(m) > 1 {
+				// Don't duplicate the prompt log.
+				if !strings.HasPrefix(m[1], "Prompt:") {
+					sessionLogs = append(sessionLogs, strings.TrimSuffix(m[1], " <nil>"))
+				}
+			}
+
+			if m := rawRe.FindStringSubmatch(line); len(m) > 2 {
+				title := strings.TrimSpace(m[1])
+				contentStr := strings.TrimSuffix(m[2], " <nil>")
+
+				var parsedData any
+				if err := json.Unmarshal([]byte(contentStr), &parsedData); err == nil {
+					sessionRaw = append(sessionRaw, map[string]any{
+						"title": title,
+						"data":  parsedData,
+					})
+				} else {
+					sessionRaw = append(sessionRaw, map[string]any{
+						"title": title,
+						"data":  contentStr,
+					})
+				}
+			} else if m := regexp.MustCompile(`\[raw\] (.+)`).FindStringSubmatch(line); len(m) > 1 {
+				sessionRaw = append(sessionRaw, map[string]any{
+					"title": "Raw Event",
+					"data":  strings.TrimSuffix(m[1], " <nil>"),
+				})
+			}
+
+			if m := turnRe.FindStringSubmatch(line); len(m) > 1 {
+				idx, _ := strconv_atoi(m[1])
+				if currentTurn != nil {
+					turns = append(turns, *currentTurn)
+				}
+				currentTurn = &Turn{
+					Index:      idx,
+					Thinking:   []string{},
+					Screenshot: fmt.Sprintf("screenshots/turn_%d_post.png", idx),
+					FullPage:   fmt.Sprintf("screenshots/turn_%d_full.png", idx),
+				}
+			}
+			if currentTurn != nil {
+				if m := thinkingRe.FindStringSubmatch(line); len(m) > 1 {
+					currentTurn.Thinking = append(currentTurn.Thinking, strings.TrimSuffix(m[1], " <nil>"))
+				}
+				if m := actionRe.FindStringSubmatch(line); len(m) > 1 {
+					currentTurn.Action = strings.TrimSuffix(m[1], " <nil>")
+				}
 			}
 		}
 		if currentTurn != nil {
-			if m := thinkingRe.FindStringSubmatch(line); len(m) > 1 {
-				currentTurn.Thinking = append(currentTurn.Thinking, strings.TrimSuffix(m[1], " <nil>"))
-			}
-			if m := actionRe.FindStringSubmatch(line); len(m) > 1 {
-				currentTurn.Action = strings.TrimSuffix(m[1], " <nil>")
-			}
+			turns = append(turns, *currentTurn)
 		}
-	}
-	if currentTurn != nil {
-		turns = append(turns, *currentTurn)
-	}
-	session.Turns = turns
+		session.Turns = turns
 
-	// Add logs and raw to a wrapper or add them to the Session struct
-	// Let's add them to the JSON output by creating a custom response object just for this endpoint.
-	resp := struct {
-		Session
-		Logs []string         `json:"logs"`
-		Raw  []map[string]any `json:"raw"`
-	}{
-		Session: session,
-		Logs:    sessionLogs,
-		Raw:     sessionRaw,
+		resp := struct {
+			Session
+			Logs []string         `json:"logs"`
+			Raw  []map[string]any `json:"raw"`
+		}{
+			Session: session,
+			Logs:    sessionLogs,
+			Raw:     sessionRaw,
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
 	}
-
-	// We can omit this log or make it a fmt.Printf to avoid polluting the agent's active log file
-	// fmt.Printf("Returning session %s with %d turns\n", session.ID, len(session.Turns))
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func peekMetadata(path string) (string, string) {

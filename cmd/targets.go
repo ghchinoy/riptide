@@ -63,7 +63,7 @@ func runTargets(cmd *cobra.Command, _ []string) error {
 	}
 	showAll, _ := flags.GetBool("all")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(commandContext(cmd), 10*time.Second)
 	defer cancel()
 
 	allocCtx, allocCancel := chromedp.NewRemoteAllocator(ctx, cdpURL)

@@ -163,7 +163,7 @@ func runBench(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("missing credentials")
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{
@@ -195,64 +195,7 @@ func runBench(cmd *cobra.Command, _ []string) error {
 		fmt.Printf("[%d/%d] Model: %s | Thinking: %s | Session: %s\n",
 			i+1, len(matrix), item.Model, cfgDesc, styleID.Render(sessionID))
 
-		sessionPath := filepath.Join(sessionsDir, sessionID)
-		_ = os.MkdirAll(sessionPath, 0755)
-
-		logFile, err := os.OpenFile(
-			filepath.Join(sessionPath, "session.log"),
-			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644,
-		)
-		if err == nil {
-			log.SetOutput(io.MultiWriter(os.Stdout, logFile))
-		}
-
-		opts := computer.RunOptions{
-			MaxTurns:       maxTurns,
-			MaxScreenshots: 6,
-			ModelName:      item.Model,
-			ThinkingLevel:  item.ThinkingLevel,
-			ThinkingBudget: item.ThinkingBudget,
-			AttachURL:      attachURL,
-			TabID:          tabID,
-			TabURLMatch:    tabURLMatch,
-		}
-
-		// Bench safety handler auto-approves actions
-		autoSafetyHandler := func(explanation string) bool {
-			return true
-		}
-
-		runErr := computer.Run(ctx, client, sessionsDir, sessionID, prompt, nil, autoSafetyHandler, opts)
-		if logFile != nil {
-			_ = logFile.Close()
-		}
-
-		// Parse results from session log
-		parsed, err := results.ParseSessionLog(filepath.Join(sessionPath, "session.log"))
-		runRes := BenchmarkRunResult{
-			Item:      item,
-			SessionID: sessionID,
-		}
-
-		if runErr != nil {
-			runRes.ErrorMessage = runErr.Error()
-		}
-
-		if parsed != nil {
-			runRes.Outcome = parsed.Outcome
-			runRes.Turns = parsed.Turns
-			runRes.WallSeconds = parsed.WallSeconds
-			runRes.ModelSeconds = parsed.ModelSeconds
-			runRes.HarnessSeconds = parsed.HarnessSeconds
-			runRes.PromptTokens = parsed.PromptTokens
-			runRes.ThoughtTokens = parsed.ThoughtTokens
-			runRes.TotalTokens = parsed.TotalTokens
-
-			if parsed.Turns > 0 {
-				runRes.AvgTurnLatency = parsed.WallSeconds / float64(parsed.Turns)
-			}
-		}
-
+		runRes := executeBenchRun(ctx, client, sessionsDir, sessionID, prompt, maxTurns, attachURL, tabID, tabURLMatch, item)
 		runResults = append(runResults, runRes)
 		fmt.Printf("      Outcome: %s | Wall: %.2fs | Model: %.2fs | ThoughtTokens: %d\n\n",
 			runRes.Outcome, runRes.WallSeconds, runRes.ModelSeconds, runRes.ThoughtTokens)
@@ -271,6 +214,79 @@ func runBench(cmd *cobra.Command, _ []string) error {
 
 	fmt.Println("\n" + reportMD)
 	return nil
+}
+
+func executeBenchRun(
+	ctx context.Context,
+	client *genai.Client,
+	sessionsDir, sessionID, prompt string,
+	maxTurns int,
+	attachURL, tabID, tabURLMatch string,
+	item BenchmarkConfigItem,
+) BenchmarkRunResult {
+	runRes := BenchmarkRunResult{
+		Item:      item,
+		SessionID: sessionID,
+	}
+
+	sessionPath := filepath.Join(sessionsDir, sessionID)
+	if err := os.MkdirAll(sessionPath, 0755); err != nil {
+		runRes.Outcome = results.OutcomeError
+		runRes.ErrorMessage = fmt.Sprintf("create session dir: %v", err)
+		return runRes
+	}
+
+	logPath := filepath.Join(sessionPath, "session.log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		runRes.Outcome = results.OutcomeError
+		runRes.ErrorMessage = fmt.Sprintf("open session log: %v", err)
+		return runRes
+	}
+
+	prevOut := log.Writer()
+	log.SetOutput(io.MultiWriter(os.Stdout, logFile))
+	defer func() {
+		log.SetOutput(prevOut)
+		_ = logFile.Close()
+	}()
+
+	opts := computer.RunOptions{
+		MaxTurns:       maxTurns,
+		MaxScreenshots: 6,
+		ModelName:      item.Model,
+		ThinkingLevel:  item.ThinkingLevel,
+		ThinkingBudget: item.ThinkingBudget,
+		AttachURL:      attachURL,
+		TabID:          tabID,
+		TabURLMatch:    tabURLMatch,
+	}
+
+	// Bench safety handler auto-approves actions.
+	autoSafetyHandler := func(explanation string) bool {
+		return true
+	}
+
+	if runErr := computer.Run(ctx, client, sessionsDir, sessionID, prompt, nil, autoSafetyHandler, opts); runErr != nil {
+		runRes.ErrorMessage = runErr.Error()
+	}
+
+	if parsed, err := results.ParseSessionLog(logPath); err == nil && parsed != nil {
+		runRes.Outcome = parsed.Outcome
+		runRes.Turns = parsed.Turns
+		runRes.WallSeconds = parsed.WallSeconds
+		runRes.ModelSeconds = parsed.ModelSeconds
+		runRes.HarnessSeconds = parsed.HarnessSeconds
+		runRes.PromptTokens = parsed.PromptTokens
+		runRes.ThoughtTokens = parsed.ThoughtTokens
+		runRes.TotalTokens = parsed.TotalTokens
+
+		if parsed.Turns > 0 {
+			runRes.AvgTurnLatency = parsed.WallSeconds / float64(parsed.Turns)
+		}
+	}
+
+	return runRes
 }
 
 func splitAndTrim(s string) []string {

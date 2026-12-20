@@ -18,6 +18,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -138,6 +139,15 @@ func initViper() {
 
 	// Also load legacy .env files for backward compatibility.
 	loadLegacyEnv()
+}
+
+// commandContext returns cmd.Context() when set by Cobra, falling back to
+// context.Background() if invoked directly without a parent context.
+func commandContext(cmd *cobra.Command) context.Context {
+	if cmd != nil && cmd.Context() != nil {
+		return cmd.Context()
+	}
+	return context.Background()
 }
 
 // xdgConfigDir returns the XDG-compliant config directory for Riptide.
