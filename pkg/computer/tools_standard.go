@@ -488,31 +488,75 @@ func handleType(ctx context.Context, args map[string]any, width, height int) (an
 		}
 		_ = chromedp.Do(ctx, chromedp.Sleep(100*time.Millisecond))
 	}
-	if activeTag, err := chromedp.Run(ctx, chromedp.Evaluate[string]("document.activeElement.tagName")); err == nil {
+	if activeTag, err := chromedp.Run(ctx, chromedp.Evaluate[string](`(() => {
+		let el = document.activeElement;
+		while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+			el = el.shadowRoot.activeElement;
+		}
+		return el ? el.tagName : 'NONE';
+	})()`)); err == nil {
 		log.Printf("Active element tag: %s", activeTag)
 	}
 	text, _ := args["text"].(string)
 	if text == "" {
 		text, _ = args["value"].(string)
 	}
+	clearBefore, _ := args["clear_before_typing"].(bool)
+	pressEnter, _ := args["press_enter"].(bool)
+
 	log.Printf("Typing: %s", text)
-	_, err := chromedp.Run(ctx, chromedp.Evaluate[string](fmt.Sprintf(`
-		(function(txt) {
-			const el = document.activeElement;
+	status, err := chromedp.Run(ctx, chromedp.Evaluate[string](fmt.Sprintf(`
+		(function(txt, clearBefore) {
+			let el = document.activeElement;
+			while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+				el = el.shadowRoot.activeElement;
+			}
 			if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
-				const start = el.selectionStart || el.value.length;
-				const end = el.selectionEnd || el.value.length;
-				const original = el.value;
-				el.value = original.substring(0, start) + txt + original.substring(end);
-				el.selectionStart = el.selectionEnd = start + txt.length;
-				el.dispatchEvent(new Event('input', { bubbles: true }));
-				el.dispatchEvent(new Event('change', { bubbles: true }));
+				const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+				const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+				const original = clearBefore ? '' : (el.value || '');
+				let nextVal = original + txt;
+				let caret = nextVal.length;
+				try {
+					const start = clearBefore ? 0 : (el.selectionStart ?? original.length);
+					const end = clearBefore ? 0 : (el.selectionEnd ?? original.length);
+					nextVal = original.substring(0, start) + txt + original.substring(end);
+					caret = start + txt.length;
+				} catch (_) {
+					// Input types like email/number disallow selectionStart.
+				}
+				if (setter) {
+					setter.call(el, nextVal);
+				} else {
+					el.value = nextVal;
+				}
+				try {
+					el.selectionStart = el.selectionEnd = caret;
+				} catch (_) {}
+				el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: txt, inputType: 'insertText' }));
+				el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
 				return "injected";
 			}
 			return "not_input";
-		})(%q)
-	`, text)))
-	return "typed", err
+		})(%q, %t)
+	`, text, clearBefore)))
+	if err != nil {
+		return "typed", err
+	}
+	if status == "not_input" && text != "" {
+		if err := chromedp.Do(ctx, chromedp.KeyEvent(text)); err != nil {
+			return "typed", err
+		}
+	}
+	if pressEnter {
+		if err := dispatchFullKeyEvent(ctx, "Enter", input.DispatchKeyEventTypeKeyDown); err != nil {
+			return "typed", err
+		}
+		if err := dispatchFullKeyEvent(ctx, "Enter", input.DispatchKeyEventTypeKeyUp); err != nil {
+			return "typed", err
+		}
+	}
+	return "typed", nil
 }
 
 func handleKey(ctx context.Context, args map[string]any, _, _ int) (any, error) {

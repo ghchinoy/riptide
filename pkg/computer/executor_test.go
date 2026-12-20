@@ -410,3 +410,69 @@ func TestStatusReporting(t *testing.T) {
 		t.Errorf("Expected URL %s, got %s", ts.URL+"/", res["url"])
 	}
 }
+
+func TestHandleType_ShadowDOMInput(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, `<!DOCTYPE html>
+<html><body>
+<shadow-host></shadow-host>
+<script>
+window.__lastInput = "";
+class ShadowHost extends HTMLElement {
+	constructor() {
+		super();
+		const sr = this.attachShadow({ mode: "open" });
+		const inp = document.createElement("input");
+		inp.id = "secret";
+		inp.type = "password";
+		inp.style.cssText = "position:fixed;top:20px;left:20px;width:240px;height:40px;";
+		inp.addEventListener("input", () => { window.__lastInput = inp.value; });
+		sr.appendChild(inp);
+	}
+}
+customElements.define("shadow-host", ShadowHost);
+</script>
+</body></html>`)
+	}))
+	defer ts.Close()
+
+	opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.WindowSize(1280, 1024), chromedp.NoSandbox)
+	allocCtx, allocCancel := chromedp.NewExecAllocator(t.Context(), opts...)
+	defer allocCancel()
+
+	ctx, cancel := chromedp.NewContext(allocCtx)
+	defer cancel()
+
+	if err := chromedp.Do(ctx,
+		chromedp.EmulateViewport(1280, 1024),
+		chromedp.Navigate(ts.URL),
+		chromedp.WaitReady(chromedp.CSS("shadow-host")),
+	); err != nil {
+		t.Fatalf("navigate shadow fixture failed: %v", err)
+	}
+
+	// Click inside the shadow input (at 100px, 40px -> normalized ~78, 39).
+	if _, err := Execute(ctx, &genai.FunctionCall{
+		Name: "click",
+		Args: map[string]any{"x": 78.0, "y": 39.0},
+	}, 1280, 1024); err != nil {
+		t.Fatalf("click shadow input failed: %v", err)
+	}
+
+	// Type without coordinates — must pierce shadowRoot.activeElement.
+	if _, err := Execute(ctx, &genai.FunctionCall{
+		Name: "type",
+		Args: map[string]any{"text": "shadow-secret-123"},
+	}, 1280, 1024); err != nil {
+		t.Fatalf("type into shadow input failed: %v", err)
+	}
+
+	got, err := chromedp.Run(ctx, chromedp.Evaluate[string](`window.__lastInput`))
+	if err != nil {
+		t.Fatalf("Evaluate(window.__lastInput) failed: %v", err)
+	}
+	if got != "shadow-secret-123" {
+		t.Errorf("shadow input value after type = %q, want %q", got, "shadow-secret-123")
+	}
+}
