@@ -22,6 +22,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func setupViewerFixture(t *testing.T) (string, http.Handler) {
@@ -39,6 +42,12 @@ func setupViewerFixture(t *testing.T) (string, http.Handler) {
 	}
 	if err := os.WriteFile(filepath.Join(assetsDir, "app.js"), []byte("console.log('ok');"), 0644); err != nil {
 		t.Fatalf("WriteFile(app.js) failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "frontend", "dist", "favicon.svg"), []byte("<svg></svg>"), 0644); err != nil {
+		t.Fatalf("WriteFile(favicon.svg) failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "frontend", "dist", "favicon.ico"), []byte("fakeico"), 0644); err != nil {
+		t.Fatalf("WriteFile(favicon.ico) failed: %v", err)
 	}
 
 	// Create a sample session with log and screenshot.
@@ -156,6 +165,18 @@ func TestViewerRoutes_SPAFallbackAndAssets(t *testing.T) {
 			path:       "/assets/app.js",
 			wantStatus: http.StatusOK,
 			wantBody:   "console.log('ok');",
+		},
+		{
+			name:       "favicon_svg_served_directly",
+			path:       "/favicon.svg",
+			wantStatus: http.StatusOK,
+			wantBody:   "<svg></svg>",
+		},
+		{
+			name:       "favicon_ico_served_directly",
+			path:       "/favicon.ico",
+			wantStatus: http.StatusOK,
+			wantBody:   "fakeico",
 		},
 		{
 			name:       "session_screenshot_served",
@@ -288,5 +309,90 @@ func TestViewerRoutes_RichTelemetryMultilineAndLargeLogLines(t *testing.T) {
 	}
 	if len(turn.Alerts) != 1 || turn.Alerts[0].Kind != "safety" {
 		t.Errorf("turn.Alerts = %+v, want 1 safety alert", turn.Alerts)
+	}
+}
+
+func TestSessionWatcher_LiveListAndDetailStreams(t *testing.T) {
+	dir := t.TempDir()
+	sessionsDir := filepath.Join(dir, "sessions")
+	if err := os.MkdirAll(sessionsDir, 0755); err != nil {
+		t.Fatalf("MkdirAll(%q) failed: %v", sessionsDir, err)
+	}
+
+	hub := NewHub()
+	go hub.Run()
+	go NewSessionWatcher(sessionsDir, hub, 40*time.Millisecond).Run(t.Context())
+
+	srv := &Server{hub: hub}
+	ts := httptest.NewServer(srv.routes(dir))
+	defer ts.Close()
+
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	// 1. Subscribe to global session list stream.
+	listConn, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/sessions/stream", nil)
+	if err != nil {
+		t.Fatalf("Dial(/api/v1/sessions/stream) failed: %v", err)
+	}
+	defer func() { _ = listConn.Close() }()
+
+	// Wait briefly for watcher to record empty baseline, then create a new session on disk.
+	time.Sleep(100 * time.Millisecond)
+	liveDir := filepath.Join(sessionsDir, "sess-live-01")
+	if err := os.MkdirAll(filepath.Join(liveDir, "screenshots"), 0755); err != nil {
+		t.Fatalf("MkdirAll(liveDir) failed: %v", err)
+	}
+	initialLog := "2026/12/20 15:00:00 [log] Prompt: Live tail test <nil>\n2026/12/20 15:00:01 [status] Turn 1/5: Sending request... <nil>\n"
+	if err := os.WriteFile(filepath.Join(liveDir, "session.log"), []byte(initialLog), 0644); err != nil {
+		t.Fatalf("WriteFile(initial session.log) failed: %v", err)
+	}
+
+	_ = listConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, listPayload, err := listConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("ReadMessage(list stream) failed: %v", err)
+	}
+	var listMsg struct {
+		Type     string    `json:"type"`
+		Sessions []Session `json:"sessions"`
+	}
+	if err := json.Unmarshal(listPayload, &listMsg); err != nil {
+		t.Fatalf("Unmarshal(listMsg) failed: %v", err)
+	}
+	if listMsg.Type != "sessions_updated" || len(listMsg.Sessions) != 1 || listMsg.Sessions[0].ID != "sess-live-01" {
+		t.Fatalf("listMsg = %+v, want type=sessions_updated with sess-live-01", listMsg)
+	}
+
+	// 2. Subscribe to per-session live stream and append a turn + finish marker on disk.
+	detConn, _, err := websocket.DefaultDialer.Dial(wsBase+"/api/v1/sessions/sess-live-01/stream", nil)
+	if err != nil {
+		t.Fatalf("Dial(/api/v1/sessions/sess-live-01/stream) failed: %v", err)
+	}
+	defer func() { _ = detConn.Close() }()
+
+	time.Sleep(100 * time.Millisecond)
+	updatedLog := initialLog +
+		"2026/12/20 15:00:02 [thinking] [Thinking] Checking board <nil>\n" +
+		"2026/12/20 15:00:02 [action] Tool Call: webmcp_execute_tool map[name:describe_board]\n" +
+		"2026/12/20 15:00:03 [status] Goal Achieved. <nil>\n"
+	if err := os.WriteFile(filepath.Join(liveDir, "session.log"), []byte(updatedLog), 0644); err != nil {
+		t.Fatalf("WriteFile(updated session.log) failed: %v", err)
+	}
+
+	_ = detConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, detPayload, err := detConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("ReadMessage(detail stream) failed: %v", err)
+	}
+	var snapMsg struct {
+		Type    string                `json:"type"`
+		Session SessionDetailResponse `json:"session"`
+	}
+	if err := json.Unmarshal(detPayload, &snapMsg); err != nil {
+		t.Fatalf("Unmarshal(snapMsg) failed: %v", err)
+	}
+	if snapMsg.Type != "session_snapshot" || snapMsg.Session.Status != "finished" || len(snapMsg.Session.Turns) != 1 {
+		t.Fatalf("snapMsg = (type=%q status=%q turns=%d), want (session_snapshot, finished, 1)",
+			snapMsg.Type, snapMsg.Session.Status, len(snapMsg.Session.Turns))
 	}
 }

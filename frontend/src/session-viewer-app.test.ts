@@ -122,4 +122,33 @@ describe('<session-viewer-app>', () => {
     expect(el.sidebarCollapsed).toBe(false);
     expect(root.querySelector('lustrous-search-bar')).not.toBeNull();
   });
+
+  it('updates sessions immediately on sessions_updated WebSocket frames', async () => {
+    vi.stubGlobal('WebSocket', undefined);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => [],
+      }),
+    );
+
+    const el = document.createElement('session-viewer-app') as SessionViewerApp;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.loading).toBe(false);
+    });
+    await el.updateComplete;
+
+    el.handleListStreamMessage({
+      type: 'sessions_updated',
+      sessions: SAMPLE_LIST,
+    });
+    await el.updateComplete;
+
+    expect(el.sessions.length).toBe(2);
+    expect(el.shadowRoot!.querySelectorAll('lustrous-sidebar-item').length).toBe(2);
+  });
 });

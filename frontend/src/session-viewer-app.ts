@@ -46,7 +46,11 @@ import '@ghchinoy/lustrous-lit/components/lustrous-tooltip';
 import './components/session-list';
 import './components/session-detail';
 
-import { type SessionSummary, formatTimestamp } from './types';
+import {
+  type SessionSummary,
+  type SessionsUpdatedMessage,
+  formatTimestamp,
+} from './types';
 
 const THEME_STORAGE_KEY = 'riptide.viewer.theme';
 
@@ -64,6 +68,7 @@ export class SessionViewerApp extends LustrousElement {
   @state() activeSessionId = '';
   @state() drawerOpen = false;
   @state() sidebarCollapsed = false;
+  @state() liveConnected = false;
   @state() themePreference: LustrousThemePreference = 'system';
 
   @query('#outlet') private outlet?: HTMLElement;
@@ -71,6 +76,8 @@ export class SessionViewerApp extends LustrousElement {
 
   private readonly apiBase = '/api/v1';
   private router: Router | null = null;
+  private listWs: WebSocket | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   protected readonly focusSearchShortcut = new LustrousShortcutController(this, {
     id: 'viewer.focus-search',
@@ -123,6 +130,7 @@ export class SessionViewerApp extends LustrousElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this._closeListWebSocket();
     if (typeof window !== 'undefined') {
       window.removeEventListener('vaadin-router-location-changed', this._onLocationChanged);
       window.removeEventListener('popstate', this._onLocationChanged);
@@ -132,6 +140,64 @@ export class SessionViewerApp extends LustrousElement {
   override async firstUpdated() {
     this._setupRouter();
     await this.refreshSessions();
+    this._connectListWebSocket();
+  }
+
+  private _closeListWebSocket() {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.listWs) {
+      this.listWs.onclose = null;
+      this.listWs.close();
+      this.listWs = null;
+    }
+    this.liveConnected = false;
+  }
+
+  private _connectListWebSocket() {
+    this._closeListWebSocket();
+    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') {
+      return;
+    }
+
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const host = window.location.port === '5173' ? 'localhost:8083' : window.location.host;
+    const wsUrl = `${protocol}//${host}${this.apiBase}/sessions/stream`;
+
+    try {
+      const ws = new WebSocket(wsUrl);
+      this.listWs = ws;
+      ws.onopen = () => {
+        this.liveConnected = true;
+      };
+      ws.onmessage = (event: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(String(event.data)) as SessionsUpdatedMessage;
+          this.handleListStreamMessage(parsed);
+        } catch {
+          // Ignore malformed stream frames.
+        }
+      };
+      ws.onclose = () => {
+        this.liveConnected = false;
+        if (this.isConnected) {
+          this.reconnectTimer = setTimeout(() => this._connectListWebSocket(), 2500);
+        }
+      };
+    } catch {
+      this.liveConnected = false;
+    }
+  }
+
+  public handleListStreamMessage(msg: SessionsUpdatedMessage) {
+    if (msg?.type !== 'sessions_updated') return;
+    if (Array.isArray(msg.sessions)) {
+      this.sessions = msg.sessions;
+      return;
+    }
+    void this.refreshSessions();
   }
 
   private _syncActiveSessionFromLocation() {
@@ -396,6 +462,9 @@ export class SessionViewerApp extends LustrousElement {
                 <lustrous-badge tone="default">
                   ${this.sessions.length}
                 </lustrous-badge>
+                ${this.liveConnected
+                  ? html`<lustrous-badge tone="positive" icon="sync">Live</lustrous-badge>`
+                  : nothing}
               </lustrous-flex>
 
               <lustrous-flex align="center" gap="xs">

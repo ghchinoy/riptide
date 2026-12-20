@@ -161,4 +161,33 @@ describe('<session-detail>', () => {
     expect(banner?.getAttribute('variant')).toBe('error');
     expect(banner?.getAttribute('heading')).toBe('Failed to load session');
   });
+
+  it('applies full session_snapshot frames from the disk watcher', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({ ...SAMPLE_SESSION, status: 'active', turns: [] }),
+      }),
+    );
+
+    const el = document.createElement('session-detail') as SessionDetail;
+    el.sessionId = 'sess-webmcp-01';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.session?.status).toBe('active');
+    });
+
+    el.handleStreamMessage({
+      type: 'session_snapshot',
+      session: SAMPLE_SESSION,
+    });
+    await el.updateComplete;
+
+    expect(el.session?.status).toBe('finished');
+    expect(el.session?.turns?.length).toBe(1);
+    expect(el.shadowRoot!.textContent).toContain('6.4k');
+  });
 });

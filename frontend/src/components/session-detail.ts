@@ -45,6 +45,7 @@ import {
   type LiveEvent,
   type SessionAlert,
   type SessionDetailData,
+  type SessionSnapshotMessage,
   type Turn,
   alertLabel,
   alertTone,
@@ -75,10 +76,13 @@ export class SessionDetail extends LustrousElement {
   @state() lightboxSrc = '';
   @state() lightboxLabel = '';
   @state() lightboxOpen = false;
+  @state() liveConnected = false;
   @state() private failedScreenshots: Set<string> = new Set();
+  @state() private screenshotRevision = 0;
 
   private readonly apiBase = '/api/v1';
   private ws: WebSocket | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private loadedId = '';
 
   static override styles = [
@@ -169,10 +173,16 @@ export class SessionDetail extends LustrousElement {
   }
 
   private _closeWebSocket() {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.ws) {
+      this.ws.onclose = null;
       this.ws.close();
       this.ws = null;
     }
+    this.liveConnected = false;
   }
 
   private async _fetchSession(id: string) {
@@ -208,18 +218,46 @@ export class SessionDetail extends LustrousElement {
     const wsUrl = `${protocol}//${host}${this.apiBase}/sessions/${encodeURIComponent(id)}/stream`;
 
     try {
-      this.ws = new WebSocket(wsUrl);
-      this.ws.onmessage = (event: MessageEvent) => {
+      const ws = new WebSocket(wsUrl);
+      this.ws = ws;
+      ws.onopen = () => {
+        this.liveConnected = true;
+      };
+      ws.onmessage = (event: MessageEvent) => {
         try {
-          const data = JSON.parse(String(event.data)) as LiveEvent;
-          this.handleLiveEvent(data);
+          const data: unknown = JSON.parse(String(event.data));
+          this.handleStreamMessage(data);
         } catch {
           // Ignore malformed stream frames.
         }
       };
+      ws.onclose = () => {
+        this.liveConnected = false;
+        if (this.isConnected && this.loadedId === id) {
+          this.reconnectTimer = setTimeout(() => this._connectWebSocket(id), 2500);
+        }
+      };
     } catch {
-      // Non-fatal in offline/test environments without a live WS server.
+      this.liveConnected = false;
     }
+  }
+
+  /**
+   * Handles both full disk-watcher snapshots (`session_snapshot`) and
+   * incremental in-process `riptide run --serve` live events.
+   */
+  public handleStreamMessage(msg: unknown) {
+    if (!msg || typeof msg !== 'object') return;
+    const maybeSnap = msg as Partial<SessionSnapshotMessage>;
+    if (maybeSnap.type === 'session_snapshot' && maybeSnap.session) {
+      this.session = maybeSnap.session;
+      if (this.failedScreenshots.size > 0) {
+        this.failedScreenshots = new Set();
+      }
+      this.screenshotRevision += 1;
+      return;
+    }
+    this.handleLiveEvent(msg as LiveEvent);
   }
 
   /**
@@ -421,8 +459,9 @@ export class SessionDetail extends LustrousElement {
 
     const viewportKey = `${t.index}:post`;
     const fullPageKey = `${t.index}:full`;
-    const viewportUrl = `${this.apiBase}/sessions/${encodeURIComponent(s.id)}/${t.screenshot}`;
-    const fullPageUrl = `${this.apiBase}/sessions/${encodeURIComponent(s.id)}/${t.full_page}`;
+    const revSuffix = this.screenshotRevision > 0 ? `?v=${this.screenshotRevision}` : '';
+    const viewportUrl = `${this.apiBase}/sessions/${encodeURIComponent(s.id)}/${t.screenshot}${revSuffix}`;
+    const fullPageUrl = `${this.apiBase}/sessions/${encodeURIComponent(s.id)}/${t.full_page}${revSuffix}`;
 
     return html`
       <lustrous-collapsible-card

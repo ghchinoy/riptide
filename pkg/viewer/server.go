@@ -2,7 +2,9 @@ package viewer
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -104,6 +106,14 @@ type Turn struct {
 	Alerts         []SessionAlert `json:"alerts,omitempty"`
 }
 
+// SessionDetailResponse is the JSON payload returned by GET /api/v1/sessions/{id}
+// and streamed by SessionWatcher in session_snapshot frames.
+type SessionDetailResponse struct {
+	Session
+	Logs []string         `json:"logs"`
+	Raw  []map[string]any `json:"raw"`
+}
+
 // Server represents the viewer HTTP server.
 type Server struct {
 	port string
@@ -143,6 +153,12 @@ func BroadcastEvent(sessionID string, payload []byte) {
 func (s *Server) Start() error {
 	utils.LoadConfig()
 	workDir, _ := os.Getwd()
+	sessionsBaseDir := filepath.Join(workDir, "sessions")
+
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	defer watchCancel()
+	go NewSessionWatcher(sessionsBaseDir, s.hub, defaultWatchInterval).Run(watchCtx)
+
 	r := s.routes(workDir)
 
 	fmt.Printf("Session Viewer backend listening on %s\n", s.port)
@@ -162,7 +178,8 @@ func (s *Server) routes(workDir string) http.Handler {
 	}))
 
 	sessionsBaseDir := filepath.Join(workDir, "sessions")
-	spaIndex := filepath.Join(workDir, "frontend", "dist", "index.html")
+	distDir := filepath.Join(workDir, "frontend", "dist")
+	spaIndex := filepath.Join(distDir, "index.html")
 
 	// Helper to serve the SPA index.
 	serveSPA := func(w http.ResponseWriter, r *http.Request) {
@@ -171,8 +188,9 @@ func (s *Server) routes(workDir string) http.Handler {
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/sessions", listSessionsHandler(sessionsBaseDir))
+		r.Get("/sessions/stream", s.serveListWs) // Global session-list live stream
 		r.Get("/sessions/{id}", getSessionHandler(sessionsBaseDir))
-		r.Get("/sessions/{id}/stream", s.serveWs) // WebSocket endpoint
+		r.Get("/sessions/{id}/stream", s.serveWs) // Per-session live stream
 
 		// Serve sessions content (logs, screenshots) under API.
 		r.Handle("/sessions/*", http.StripPrefix("/api/v1/sessions/", http.FileServer(http.Dir(sessionsBaseDir))))
@@ -197,13 +215,22 @@ func (s *Server) routes(workDir string) http.Handler {
 	})
 
 	// Serve static assets.
-	r.Handle("/assets/*", http.StripPrefix("/assets/", http.FileServer(http.Dir(filepath.Join(workDir, "frontend", "dist", "assets")))))
+	r.Handle("/assets/*", http.StripPrefix("/assets/", http.FileServer(http.Dir(filepath.Join(distDir, "assets")))))
 
-	// SPA routing fallback for everything else (like the root /).
+	// Serve root static files (such as /favicon.svg and /favicon.ico) from
+	// frontend/dist before falling back to SPA routing.
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api") {
 			http.NotFound(w, r)
 			return
+		}
+		cleanRel := filepath.Clean("/" + r.URL.Path)
+		if cleanRel != "/" {
+			staticPath := filepath.Join(distDir, cleanRel)
+			if info, err := os.Stat(staticPath); err == nil && !info.IsDir() {
+				http.ServeFile(w, r, staticPath)
+				return
+			}
 		}
 		serveSPA(w, r)
 	})
@@ -221,90 +248,113 @@ func cleanLogField(s string) string {
 	return strings.TrimSpace(strings.TrimSuffix(s, " <nil>"))
 }
 
+func listSessions(sessionsBaseDir string) ([]Session, error) {
+	entries, err := os.ReadDir(sessionsBaseDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []Session{}, nil
+		}
+		return nil, err
+	}
+
+	sessions := make([]Session, 0)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+
+		id := entry.Name()
+		logPath := filepath.Join(sessionsBaseDir, id, "session.log")
+		if _, err := os.Stat(logPath); os.IsNotExist(err) {
+			continue
+		}
+
+		info, _ := entry.Info()
+		meta := peekMetadata(logPath)
+
+		sessions = append(sessions, Session{
+			ID:          id,
+			Timestamp:   info.ModTime(),
+			Prompt:      meta.prompt,
+			LogPath:     "session.log",
+			Status:      meta.status,
+			Model:       meta.model,
+			TurnCount:   meta.turnCount,
+			WebMCPCount: meta.webmcpCount,
+			AlertCount:  meta.alertCount,
+		})
+	}
+	// Sort by newest first.
+	sort.Slice(sessions, func(i, j int) bool {
+		return sessions[i].Timestamp.After(sessions[j].Timestamp)
+	})
+	return sessions, nil
+}
+
 func listSessionsHandler(sessionsBaseDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		entries, err := os.ReadDir(sessionsBaseDir)
+		sessions, err := listSessions(sessionsBaseDir)
 		if err != nil {
-			if os.IsNotExist(err) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte("[]"))
-				return
-			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-
-		sessions := make([]Session, 0)
-
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-
-			id := entry.Name()
-			logPath := filepath.Join(sessionsBaseDir, id, "session.log")
-
-			if _, err := os.Stat(logPath); os.IsNotExist(err) {
-				continue
-			}
-
-			info, _ := entry.Info()
-			meta := peekMetadata(logPath)
-
-			sessions = append(sessions, Session{
-				ID:          id,
-				Timestamp:   info.ModTime(),
-				Prompt:      meta.prompt,
-				LogPath:     "session.log",
-				Status:      meta.status,
-				Model:       meta.model,
-				TurnCount:   meta.turnCount,
-				WebMCPCount: meta.webmcpCount,
-				AlertCount:  meta.alertCount,
-			})
-		}
-		// Sort by newest first.
-		sort.Slice(sessions, func(i, j int) bool {
-			return sessions[i].Timestamp.After(sessions[j].Timestamp)
-		})
-
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(sessions)
 	}
 }
 
+var (
+	errInvalidSessionID = errors.New("invalid session ID")
+	errSessionNotFound  = errors.New("session not found")
+)
+
 func getSessionHandler(sessionsBaseDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := chi.URLParam(r, "id")
-		if id == "" || filepath.Base(id) != id || id == "." || id == ".." {
-			http.Error(w, "Invalid session ID", http.StatusBadRequest)
-			return
-		}
-		logPath := filepath.Join(sessionsBaseDir, id, "session.log")
-
-		info, err := os.Stat(logPath)
-		if os.IsNotExist(err) {
-			http.Error(w, "Session not found", http.StatusNotFound)
-			return
-		}
+		resp, err := parseSessionDetail(sessionsBaseDir, id)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			switch {
+			case errors.Is(err, errInvalidSessionID):
+				http.Error(w, "Invalid session ID", http.StatusBadRequest)
+			case errors.Is(err, errSessionNotFound):
+				http.Error(w, "Session not found", http.StatusNotFound)
+			default:
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
 			return
 		}
 
-		session := Session{
-			ID:        id,
-			Timestamp: info.ModTime(),
-			LogPath:   "session.log",
-			Status:    "active",
-		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}
+}
 
-		file, err := os.Open(logPath)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		defer func() { _ = file.Close() }()
+func parseSessionDetail(sessionsBaseDir, id string) (*SessionDetailResponse, error) {
+	if id == "" || filepath.Base(id) != id || id == "." || id == ".." {
+		return nil, errInvalidSessionID
+	}
+	logPath := filepath.Join(sessionsBaseDir, id, "session.log")
+
+	info, err := os.Stat(logPath)
+	if os.IsNotExist(err) {
+		return nil, errSessionNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	session := Session{
+		ID:        id,
+		Timestamp: info.ModTime(),
+		LogPath:   "session.log",
+		Status:    "active",
+	}
+
+	file, err := os.Open(logPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
 
 		var turns []Turn
 		var currentTurn *Turn
@@ -482,19 +532,11 @@ func getSessionHandler(sessionsBaseDir string) http.HandlerFunc {
 		session.WebMCPCount = len(session.WebMCPEvents)
 		session.AlertCount = len(session.Alerts)
 
-		resp := struct {
-			Session
-			Logs []string         `json:"logs"`
-			Raw  []map[string]any `json:"raw"`
-		}{
+		return &SessionDetailResponse{
 			Session: session,
 			Logs:    sessionLogs,
 			Raw:     sessionRaw,
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
-	}
+		}, nil
 }
 
 type sessionMeta struct {
@@ -577,14 +619,22 @@ var upgrader = websocket.Upgrader{
 	},
 }
 
-// serveWs handles websocket requests from the peer.
+// serveListWs handles websocket requests subscribed to global session list updates.
+func (s *Server) serveListWs(w http.ResponseWriter, r *http.Request) {
+	s.upgradeAndRegisterWs(w, r, sessionsListStreamID)
+}
+
+// serveWs handles websocket requests subscribed to a single session's live stream.
 func (s *Server) serveWs(w http.ResponseWriter, r *http.Request) {
 	sessionID := chi.URLParam(r, "id")
 	if sessionID == "" {
 		http.Error(w, "Session ID required", http.StatusBadRequest)
 		return
 	}
+	s.upgradeAndRegisterWs(w, r, sessionID)
+}
 
+func (s *Server) upgradeAndRegisterWs(w http.ResponseWriter, r *http.Request, channelID string) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		fmt.Printf("WebSocket upgrade failed: %v\n", err)
@@ -593,7 +643,7 @@ func (s *Server) serveWs(w http.ResponseWriter, r *http.Request) {
 
 	client := &Client{
 		hub:       s.hub,
-		sessionID: sessionID,
+		sessionID: channelID,
 		conn:      conn,
 		send:      make(chan []byte, 256),
 	}

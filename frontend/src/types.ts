@@ -86,6 +86,16 @@ export interface LiveEvent {
   Data?: unknown;
 }
 
+export interface SessionsUpdatedMessage {
+  type: 'sessions_updated';
+  sessions?: SessionSummary[];
+}
+
+export interface SessionSnapshotMessage {
+  type: 'session_snapshot';
+  session: SessionDetailData;
+}
+
 export function formatTokens(n?: number): string {
   if (!n || n <= 0) return '0';
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
