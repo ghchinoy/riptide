@@ -67,7 +67,7 @@ Credentials are loaded from (in priority order):
   riptide run --prompt "..." --serve
 
   # Override the model for this run only
-  riptide run --prompt "..." --model gemini-3.5-flash`,
+  riptide run --prompt "..." --model gemini-helium`,
 	RunE: runSession,
 }
 
@@ -270,15 +270,30 @@ var knownLegacyComputerUseModels = []string{
 	"gemini-3.1-pro-preview",
 }
 
+// deprecatedComputerUseModels lists 3.5-series models that are being deprecated
+// in favor of gemini-helium, gemini-4-neon, gemini-4-carbon, and gemini-3.8-flash.
+var deprecatedComputerUseModels = []string{
+	"gemini-3.5-flash",
+	"gemini-3.5-flash-lite",
+}
+
 // warnIfLegacyComputerUseModel prints a stderr warning if modelName is known
-// to require the legacy computer-use function-call dialect, which this
-// harness does not implement. The run is still allowed to proceed.
+// to require the legacy computer-use function-call dialect or is deprecated.
+// The run is still allowed to proceed.
 func warnIfLegacyComputerUseModel(modelName string) {
 	for _, legacy := range knownLegacyComputerUseModels {
 		if modelName == legacy {
 			fmt.Fprintf(os.Stderr,
 				"%s model %q uses the legacy computer-use function-call dialect, which Riptide's harness does not support. Actions may fail or be misinterpreted. Use %q instead.\n",
 				styleWarn.Render("Warning:"), modelName, computer.DefaultModelName)
+			return
+		}
+	}
+	for _, dep := range deprecatedComputerUseModels {
+		if modelName == dep {
+			fmt.Fprintf(os.Stderr,
+				"%s model %q is being deprecated. Consider migrating to %q (latest) or %q (final 3.x Flash).\n",
+				styleWarn.Render("Warning:"), modelName, computer.DefaultModelName, "gemini-3.8-flash")
 			return
 		}
 	}

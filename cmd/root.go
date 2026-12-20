@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/ghchinoy/riptide/pkg/computer"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -97,8 +98,8 @@ func initViper() {
 	viper.BindEnv("google.location", "GOOGLE_CLOUD_LOCATION") //nolint:errcheck
 
 	// Defaults.
-	// Gemini 3.5 Flash computer use is served from the 'global' location.
-	// us-central1 and other regional endpoints return NOT_FOUND for this model.
+	// Current Gemini Computer Use models are served from the 'global' location.
+	// Regional endpoints like us-central1 return NOT_FOUND for these models.
 	viper.SetDefault("google.location", "global")
 	// Raised from 10 to 20 (hyt.2): Python reference defaults to 20; Tier 1
 	// S3/S4 hit the 10-turn ceiling while making forward progress. Complex
@@ -120,7 +121,7 @@ func initViper() {
 	// (see cmd/run.go) and passed into computer.Run(); overriding them here
 	// or via --model / --thinking-budget flags changes the model actually
 	// used for GenerateContent calls.
-	viper.SetDefault("model.name", "gemini-3.5-flash")
+	viper.SetDefault("model.name", computer.DefaultModelName)
 	viper.SetDefault("model.thinking_budget", 8192)
 	viper.SetDefault("browser.attach_url", "")
 	viper.SetDefault("browser.tab_id", "")

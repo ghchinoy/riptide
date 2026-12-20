@@ -26,7 +26,7 @@ import (
 // ---------------------------------------------------------------------------
 
 func TestModelName(t *testing.T) {
-	const want = "gemini-3.5-flash"
+	const want = "gemini-helium"
 	if DefaultModelName != want {
 		t.Errorf("DefaultModelName = %q; want %q", DefaultModelName, want)
 	}

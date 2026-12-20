@@ -71,15 +71,15 @@ Results are formatted as Markdown and saved to --output (default: docs/validatio
   RIPTIDE_NO_TUI=1 riptide bench --max-turns 5
 
   # Run specific model and thinking levels
-  riptide bench --models "gemini-3.5-flash" --thinking-levels "MINIMAL,LOW,HIGH"`,
+  riptide bench --models "gemini-helium,gemini-3.8-flash" --thinking-levels "MINIMAL,LOW,HIGH"`,
 	RunE: runBench,
 }
 
 func init() {
 	f := benchCmd.Flags()
 
-	f.String("models", "gemini-3.6-flash,gemini-3.5-flash,gemini-3.5-flash-lite", "Comma-separated model names")
-	f.String("thinking-levels", "MINIMAL,LOW,MEDIUM,HIGH", "Comma-separated thinking levels (MINIMAL,LOW,MEDIUM,HIGH)")
+	f.String("models", "gemini-helium,gemini-4-neon,gemini-4-carbon,gemini-3.8-flash", "Comma-separated model names")
+	f.String("thinking-levels", "MINIMAL,LOW,MEDIUM,HIGH", "Comma-separated thinking levels (MINIMAL,LOW,MEDIUM,HIGH,XHIGH)")
 	f.String("thinking-budgets", "", "Comma-separated token budgets (e.g. 0,2048,8192)")
 	f.String("prompt", "Go to https://www.lotr.com/games/maze and start the game by focusing the canvas and pressing enter", "Benchmark task prompt")
 	f.Int("max-turns", 5, "Maximum turns per benchmark run")
@@ -319,12 +319,14 @@ func generateBenchmarkReport(prompt string, maxTurns int, runResults []Benchmark
 		turns      int
 	}
 	statsByModel := make(map[string]*modelStats)
+	var modelOrder []string
 
 	for _, r := range runResults {
 		st, ok := statsByModel[r.Item.Model]
 		if !ok {
 			st = &modelStats{}
 			statsByModel[r.Item.Model] = st
+			modelOrder = append(modelOrder, r.Item.Model)
 		}
 		st.runs++
 		st.wallSec += r.WallSeconds
@@ -336,7 +338,8 @@ func generateBenchmarkReport(prompt string, maxTurns int, runResults []Benchmark
 
 	sb.WriteString("| Model | Runs | Avg Wall (s) | Avg Model (s) | Avg Turn Latency (s) | Avg Thought Tokens | Avg Total Tokens |\n")
 	sb.WriteString("|---|---|---|---|---|---|---|\n")
-	for m, st := range statsByModel {
+	for _, m := range modelOrder {
+		st := statsByModel[m]
 		if st.runs == 0 {
 			continue
 		}
@@ -349,8 +352,8 @@ func generateBenchmarkReport(prompt string, maxTurns int, runResults []Benchmark
 	}
 
 	sb.WriteString("\n## Recommendations\n\n")
-	sb.WriteString("- **Latency-Sensitive Real-Time / Step-Locked Tasks:** Use `gemini-3.5-flash-lite` or `gemini-3.5-flash` with `ThinkingLevel=LOW` or `ThinkingBudget=2048` to minimize turn latency (~2–4s/turn).\n")
-	sb.WriteString("- **Complex Multi-Step Reasoning / Audit Tasks:** Use `gemini-3.6-flash` or `gemini-3.5-flash` with `ThinkingLevel=HIGH` or `ThinkingBudget=8192` to maximize solution accuracy.\n")
+	sb.WriteString("- **Default / Latest Fast Computer Use:** Use `gemini-helium` or `gemini-3.8-flash` (final 3.x Flash) with `ThinkingLevel=LOW` for low turn latency and minimal token overhead.\n")
+	sb.WriteString("- **Complex Multi-Step Reasoning / Audit Tasks:** Use `gemini-4-neon` or `gemini-4-carbon` with `ThinkingLevel=MEDIUM` or `HIGH` when deeper planning outweighs latency.\n")
 
 	return sb.String()
 }

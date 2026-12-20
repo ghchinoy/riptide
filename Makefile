@@ -1,6 +1,6 @@
 # Riptide Makefile
 
-.PHONY: all build build-agent build-viewer frontend-build test clean help serve release release-dry-run
+.PHONY: all build build-agent build-viewer frontend-build test test-all suite clean help serve release release-dry-run
 
 BIN_DIR := bin
 
@@ -19,6 +19,7 @@ help:
 	@echo "  build-viewer      Build the session-viewer binary (bin/session-viewer)"
 	@echo "  frontend-build    Build the Lit frontend"
 	@echo "  test              Run Go tests"
+	@echo "  suite             Run the kfz5 Gemini model validation & benchmark suite"
 	@echo "  clean             Clean build artifacts"
 	@echo "  serve             Start the Session Viewer (bin/riptide serve)"
 	@echo "  release-dry-run   Build all release targets locally (no publish)"
@@ -46,10 +47,13 @@ frontend-build:
 	@cd frontend && npm run build
 
 test:
-	go test -v ./pkg/...
+	go test -v ./pkg/... ./cmd/... ./suites/...
 
 test-short:
-	go test -short ./pkg/...
+	go test -short ./pkg/... ./cmd/... ./suites/...
+
+suite:
+	go run ./suites/runner --suite suites/kfz5-models/suite.json
 
 serve: build-agent
 	./$(BIN_DIR)/riptide serve

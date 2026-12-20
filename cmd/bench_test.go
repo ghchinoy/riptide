@@ -29,7 +29,7 @@ func TestSplitAndTrim(t *testing.T) {
 		{"", nil},
 		{"   ", nil},
 		{"a,b,c", []string{"a", "b", "c"}},
-		{"  gemini-3.5-flash , gemini-3.6-flash  ", []string{"gemini-3.5-flash", "gemini-3.6-flash"}},
+		{"  gemini-helium , gemini-3.8-flash  ", []string{"gemini-helium", "gemini-3.8-flash"}},
 		{"MINIMAL, LOW, , HIGH", []string{"MINIMAL", "LOW", "HIGH"}},
 	}
 
@@ -53,7 +53,7 @@ func TestGenerateBenchmarkReport(t *testing.T) {
 	runResults := []BenchmarkRunResult{
 		{
 			Item: BenchmarkConfigItem{
-				Model:         "gemini-3.5-flash",
+				Model:         "gemini-helium",
 				ThinkingLevel: "LOW",
 			},
 			SessionID:      "test-session-1",
@@ -67,7 +67,7 @@ func TestGenerateBenchmarkReport(t *testing.T) {
 		},
 		{
 			Item: BenchmarkConfigItem{
-				Model:          "gemini-3.6-flash",
+				Model:          "gemini-3.8-flash",
 				ThinkingBudget: 2048,
 			},
 			SessionID:      "test-session-2",
@@ -86,7 +86,7 @@ func TestGenerateBenchmarkReport(t *testing.T) {
 	if !strings.Contains(report, "Riptide Model & Thinking Config Benchmark Report") {
 		t.Errorf("generateBenchmarkReport missing header")
 	}
-	if !strings.Contains(report, "gemini-3.5-flash") || !strings.Contains(report, "gemini-3.6-flash") {
+	if !strings.Contains(report, "gemini-helium") || !strings.Contains(report, "gemini-3.8-flash") {
 		t.Errorf("generateBenchmarkReport missing model names")
 	}
 	if !strings.Contains(report, "LOW") || !strings.Contains(report, "Budget=2048") {

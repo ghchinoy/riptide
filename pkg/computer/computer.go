@@ -31,11 +31,10 @@ import (
 	"google.golang.org/genai"
 )
 
-// DefaultModelName is the Gemini 3.5 Flash model, which has computer use as
-// a built-in native tool (no longer a separate preview model). It is used
-// as the default value for the "model.name" config key / --model flag; the
-// actual model used for a given run is passed into Run() explicitly.
-const DefaultModelName = "gemini-3.5-flash"
+// DefaultModelName is the default Gemini model with built-in native Computer Use.
+// It is used as the default value for the "model.name" config key / --model flag;
+// the actual model used for a given run is passed into Run() explicitly.
+const DefaultModelName = "gemini-helium"
 
 // DefaultThinkingBudget is the default token budget allocated for the
 // model's internal reasoning on each turn. 8192 tokens supports complex
@@ -306,11 +305,28 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	}()
 	ctx = browserCtx
 
-	// Ensure the target is initialized with the long-lived context
-	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		return nil
-	})); err != nil {
+	// Ensure the target is initialized with the long-lived context and enforce
+	// an exact 1280x1024 CSS viewport for managed browsers. WindowSize alone
+	// includes Chrome window chrome on macOS / new-headless mode, yielding an
+	// ~1280x881 screenshot that shifts normalized [0,1000] Y click coordinates
+	// downward when denormalized against 1024px.
+	vpWidth, vpHeight := 1280, 1024
+	initActions := []chromedp.Action{
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			return nil
+		}),
+	}
+	if !isAttachingToExistingTab {
+		initActions = append(initActions, chromedp.EmulateViewport(int64(vpWidth), int64(vpHeight)))
+	}
+	if err := chromedp.Run(ctx, initActions...); err != nil {
 		return fmt.Errorf("failed to initialize browser: %w", err)
+	}
+	if isAttachingToExistingTab {
+		var dims []int
+		if err := chromedp.Run(ctx, chromedp.Evaluate(`[window.innerWidth, window.innerHeight]`, &dims)); err == nil && len(dims) == 2 && dims[0] > 0 && dims[1] > 0 {
+			vpWidth, vpHeight = dims[0], dims[1]
+		}
 	}
 
 	// Configure the model.
@@ -450,7 +466,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 	// Capture initial AXTree
 	if opts.UseAXT {
-		axTree, err := handleGetAccessibilityTree(ctx, nil, 1280, 1024)
+		axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight)
 		if err == nil {
 			if b, err := json.Marshal(axTree); err == nil {
 				history[0].Parts = append(history[0].Parts, &genai.Part{
@@ -597,7 +613,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				emit(EventAction, fmt.Sprintf("Tool Call: %s", part.FunctionCall.Name), part.FunctionCall.Args)
 
 				ac := classifyAction(actionName)
-				resultMap, err := Execute(ctx, part.FunctionCall, 1280, 1024)
+				resultMap, err := Execute(ctx, part.FunctionCall, vpWidth, vpHeight)
 				if err != nil {
 					log.Printf("Execute error: %v", err)
 				}
@@ -709,7 +725,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				// On interaction turns (click/type/scroll) the AXTree reflects current
 				// form state and is most valuable.
 				if opts.UseAXT && lastActionClass != actionClassNavigation {
-					axTree, err := handleGetAccessibilityTree(ctx, nil, 1280, 1024)
+					axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight)
 					if err == nil {
 						if b, err := json.Marshal(axTree); err == nil {
 							emit(EventLog, "AXTree captured for this interaction turn", nil)
