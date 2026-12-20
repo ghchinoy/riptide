@@ -19,6 +19,8 @@ import (
 	"log"
 	"net/http"
 	"sync"
+
+	"github.com/ghchinoy/riptide/internal/testfixtures"
 )
 
 var (
@@ -30,6 +32,8 @@ var (
 func main() {
 	http.HandleFunc("/", handleHome)
 	http.HandleFunc("/injection", handleInjection)
+	http.HandleFunc("/webmcp", testfixtures.WebMCPHandler())
+	http.HandleFunc("/webmcp-legacy154", testfixtures.WebMCPLegacy154Handler())
 	http.HandleFunc("/click", handleClick)
 	http.HandleFunc("/type", handleType)
 	http.HandleFunc("/status", handleStatus)

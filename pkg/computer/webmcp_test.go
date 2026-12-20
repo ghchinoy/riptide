@@ -15,14 +15,17 @@
 package computer
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/chromedp"
+	"github.com/ghchinoy/riptide/internal/testfixtures"
 )
 
 func TestExtractWebMCPOriginTrial(t *testing.T) {
@@ -639,6 +642,207 @@ Object.defineProperty(document, 'modelContext', {
 		m, ok := res.Result.(map[string]any)
 		if !ok || m["echoed"] != "hello154" {
 			t.Errorf("ExecuteWebMCPTool(echo, legacy154).Result = %#v, want echoed=hello154", res.Result)
+		}
+	})
+}
+
+func TestWebMCP_TestserverFixtureEndToEnd(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/webmcp", testfixtures.WebMCPHandler())
+	mux.HandleFunc("/webmcp-legacy154", testfixtures.WebMCPLegacy154Handler())
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	// Verify HTTP Permissions-Policy header directly on /webmcp.
+	resp, err := http.Get(ts.URL + "/webmcp")
+	if err != nil {
+		t.Fatalf("GET %s/webmcp failed: %v", ts.URL, err)
+	}
+	_ = resp.Body.Close()
+	if got := resp.Header.Get("Permissions-Policy"); got != "tools=(self)" {
+		t.Errorf("GET /webmcp Permissions-Policy = %q, want %q", got, "tools=(self)")
+	}
+
+	opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.WindowSize(1280, 1024), chromedp.NoSandbox)
+	allocCtx, allocCancel := chromedp.NewExecAllocator(t.Context(), opts...)
+	defer allocCancel()
+
+	t.Run("chrome159_fixture_full_hybrid_flow", func(t *testing.T) {
+		ctx, cancel := chromedp.NewContext(allocCtx)
+		defer cancel()
+
+		if err := chromedp.Do(ctx,
+			chromedp.EmulateViewport(1280, 1024),
+			chromedp.Navigate(ts.URL+"/webmcp"),
+			chromedp.WaitReady(chromedp.CSS("body")),
+		); err != nil {
+			t.Fatalf("navigate /webmcp failed: %v", err)
+		}
+
+		// 1. Detection + delayed waitForToolsUntil discovery.
+		diag, err := DetectWebMCP(ctx)
+		if err != nil {
+			t.Fatalf("DetectWebMCP(/webmcp) failed: %v", err)
+		}
+		if !diag.Available || diag.Surface != WebMCPSurfaceDocument || !diag.HasWaitForToolsUntil {
+			t.Fatalf("DetectWebMCP(/webmcp) = %+v, want Available=true Surface=%q HasWaitForToolsUntil=true", diag, WebMCPSurfaceDocument)
+		}
+
+		tools, rev, err := DiscoverWebMCPTools(ctx)
+		if err != nil {
+			t.Fatalf("DiscoverWebMCPTools(/webmcp) failed: %v", err)
+		}
+		if len(tools) != 6 || rev != 0 {
+			t.Fatalf("DiscoverWebMCPTools(/webmcp) = (%d tools, rev=%d), want (6, 0)", len(tools), rev)
+		}
+
+		// 2. Prove passing a string to executeTool fails in the fixture per Chrome 159+.
+		strCallErr, err := chromedp.Run(ctx, chromedp.Evaluate[string](`(async () => {
+			try {
+				await document.modelContext.executeTool("add_badge", { label: "bad" });
+				return "unexpected-success";
+			} catch (e) {
+				return e.name + ": " + e.message;
+			}
+		})()`, chromedp.EvalAwaitPromise))
+		if err != nil {
+			t.Fatalf("Evaluate(string executeTool negative check) failed: %v", err)
+		}
+		if !strings.Contains(strCallErr, "TypeError") || !strings.Contains(strCallErr, "not of type 'Tool'") {
+			t.Errorf("executeTool(\"add_badge\", ...) returned %q, want TypeError mentioning \"not of type 'Tool'\"", strCallErr)
+		}
+
+		// 3. Metadata-only visual-mutation tool + screenshot diff verification.
+		beforeShot, err := chromedp.Run(ctx, chromedp.CaptureScreenshot())
+		if err != nil || len(beforeShot) == 0 {
+			t.Fatalf("before CaptureScreenshot failed: err=%v len=%d", err, len(beforeShot))
+		}
+		badgeRes, err := ExecuteWebMCPTool(ctx, "add_badge", map[string]any{"label": "Riptide"}, WebMCPExecOptions{})
+		if err != nil {
+			t.Fatalf("ExecuteWebMCPTool(add_badge) failed: %v", err)
+		}
+		badgeMeta, ok := badgeRes.Result.(map[string]any)
+		if !ok || badgeMeta["asset_id"] != "badge-1" || badgeMeta["width"] != float64(240) {
+			t.Errorf("ExecuteWebMCPTool(add_badge).Result = %#v, want asset_id=badge-1 width=240", badgeRes.Result)
+		}
+		afterShot, err := chromedp.Run(ctx, chromedp.CaptureScreenshot())
+		if err != nil || len(afterShot) == 0 {
+			t.Fatalf("after CaptureScreenshot failed: err=%v len=%d", err, len(afterShot))
+		}
+		if bytes.Equal(beforeShot, afterShot) {
+			t.Error("post-add_badge screenshot is byte-identical to pre-action screenshot; expected visible DOM mutation")
+		}
+
+		// 4. Consequential pre-execution gate (fail closed when nil, blocked on deny, runs on approve).
+		if denied, err := ExecuteWebMCPTool(ctx, "clear_board", nil, WebMCPExecOptions{}); err == nil || denied == nil || !denied.Denied {
+			t.Fatalf("ExecuteWebMCPTool(clear_board, nil) = (%+v, %v), want fail-closed denial", denied, err)
+		}
+		if denied, err := ExecuteWebMCPTool(ctx, "clear_board", nil, WebMCPExecOptions{
+			SafetyHandler: func(_ string) bool { return false },
+		}); err == nil || denied == nil || !denied.Denied {
+			t.Fatalf("ExecuteWebMCPTool(clear_board, deny) = (%+v, %v), want denial", denied, err)
+		}
+		// Badge must still be on board after denied clear_board calls.
+		descRes, err := ExecuteWebMCPTool(ctx, "describe_board", nil, WebMCPExecOptions{})
+		if err != nil {
+			t.Fatalf("ExecuteWebMCPTool(describe_board) failed: %v", err)
+		}
+		if dm, _ := descRes.Result.(map[string]any); dm["count"] != float64(1) {
+			t.Errorf("describe_board count after denied clear_board = %#v, want 1", dm["count"])
+		}
+		if _, err := ExecuteWebMCPTool(ctx, "clear_board", nil, WebMCPExecOptions{
+			SafetyHandler: func(_ string) bool { return true },
+		}); err != nil {
+			t.Fatalf("ExecuteWebMCPTool(clear_board, approve) failed: %v", err)
+		}
+
+		// 5. Untrusted content wrapping on prompt-injection payload.
+		noteRes, err := ExecuteWebMCPTool(ctx, "fetch_note", map[string]any{"id": "n1"}, WebMCPExecOptions{})
+		if err != nil {
+			t.Fatalf("ExecuteWebMCPTool(fetch_note) failed: %v", err)
+		}
+		wrapped := FormatWebMCPFunctionResponse(noteRes)
+		if wrapped["untrusted_content"] != true || wrapped["warning"] == "" {
+			t.Errorf("FormatWebMCPFunctionResponse(fetch_note) = %#v, want untrusted_content=true and non-empty warning", wrapped)
+		}
+
+		// 6. Dynamic toolchange re-sync + toolcancel event capture.
+		if _, err := chromedp.Run(ctx, chromedp.Evaluate[any](`window.__registerDynamicTool("export_png"); window.__cancelTool("clear_board");`)); err != nil {
+			t.Fatalf("Evaluate(dynamic toolchange/toolcancel) failed: %v", err)
+		}
+		newRev, evs, err := WebMCPState(ctx)
+		if err != nil {
+			t.Fatalf("WebMCPState(/webmcp) failed: %v", err)
+		}
+		if newRev != 1 {
+			t.Errorf("WebMCPState(/webmcp) revision after toolchange = %d, want 1", newRev)
+		}
+		var sawActivated, sawChange, sawCancel bool
+		for _, ev := range evs {
+			switch ev.Type {
+			case "toolactivated":
+				sawActivated = true
+			case "toolchange":
+				sawChange = true
+			case "toolcancel":
+				sawCancel = true
+			}
+		}
+		if !sawActivated || !sawChange || !sawCancel {
+			t.Errorf("WebMCPState events = %+v, want toolactivated + toolchange + toolcancel", evs)
+		}
+		resynced, _, err := DiscoverWebMCPTools(ctx)
+		if err != nil {
+			t.Fatalf("DiscoverWebMCPTools(/webmcp after toolchange) failed: %v", err)
+		}
+		foundDynamic := false
+		for _, tool := range resynced {
+			if tool.Name == "export_png" {
+				foundDynamic = true
+				break
+			}
+		}
+		if !foundDynamic {
+			t.Error("DiscoverWebMCPTools after toolchange did not include dynamically registered tool export_png")
+		}
+
+		// 7. Hybrid <dialog> flow: WebMCP opens modal <dialog>, chromedp clicks confirm button.
+		dlgRes, err := ExecuteWebMCPTool(ctx, "open_upload", nil, WebMCPExecOptions{})
+		if err != nil {
+			t.Fatalf("ExecuteWebMCPTool(open_upload) failed: %v", err)
+		}
+		if !dlgRes.DialogOpened {
+			t.Fatal("ExecuteWebMCPTool(open_upload).DialogOpened = false, want true")
+		}
+		if err := chromedp.Do(ctx, chromedp.Click(chromedp.CSS("#upload-confirm"))); err != nil {
+			t.Fatalf("chromedp.Click(#upload-confirm) failed: %v", err)
+		}
+		confirmed, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`window.__dialogConfirmed && !document.getElementById('upload-dialog').open`))
+		if err != nil || !confirmed {
+			t.Errorf("post-click dialog state = (%v, %v), want confirmed=true and dialog closed", confirmed, err)
+		}
+	})
+
+	t.Run("legacy154_fixture_fallback", func(t *testing.T) {
+		ctx, cancel := chromedp.NewContext(allocCtx)
+		defer cancel()
+
+		if err := chromedp.Do(ctx,
+			chromedp.Navigate(ts.URL+"/webmcp-legacy154"),
+			chromedp.WaitReady(chromedp.CSS("body")),
+		); err != nil {
+			t.Fatalf("navigate /webmcp-legacy154 failed: %v", err)
+		}
+
+		res, err := ExecuteWebMCPTool(ctx, "echo", map[string]any{"msg": "legacy-ok"}, WebMCPExecOptions{})
+		if err != nil {
+			t.Fatalf("ExecuteWebMCPTool(echo, /webmcp-legacy154) failed: %v", err)
+		}
+		if !res.LegacyFallbackUsed {
+			t.Error("ExecuteWebMCPTool(echo, /webmcp-legacy154).LegacyFallbackUsed = false, want true")
+		}
+		if m, _ := res.Result.(map[string]any); m["echoed"] != "legacy-ok" {
+			t.Errorf("ExecuteWebMCPTool(echo, /webmcp-legacy154).Result = %#v, want echoed=legacy-ok", res.Result)
 		}
 	})
 }
