@@ -63,6 +63,7 @@ export class SessionViewerApp extends LustrousElement {
   @state() filterMode: SessionFilter = 'all';
   @state() activeSessionId = '';
   @state() drawerOpen = false;
+  @state() sidebarCollapsed = false;
   @state() themePreference: LustrousThemePreference = 'system';
 
   @query('#outlet') private outlet?: HTMLElement;
@@ -75,10 +76,7 @@ export class SessionViewerApp extends LustrousElement {
     id: 'viewer.focus-search',
     keys: 'Mod+K',
     onTrigger: () => {
-      if (this.viewport.isShellMobile) {
-        this.drawerOpen = true;
-      }
-      this.searchBar?.focus();
+      void this._expandAndFocusSearch();
     },
   });
 
@@ -182,6 +180,16 @@ export class SessionViewerApp extends LustrousElement {
     return 'modeAuto';
   }
 
+  private async _expandAndFocusSearch() {
+    if (this.viewport.isShellMobile) {
+      this.drawerOpen = true;
+    } else if (this.sidebarCollapsed) {
+      this.sidebarCollapsed = false;
+    }
+    await this.updateComplete;
+    this.searchBar?.focus();
+  }
+
   private _navigateToSession(id: string) {
     this.activeSessionId = id;
     this.drawerOpen = false;
@@ -212,8 +220,18 @@ export class SessionViewerApp extends LustrousElement {
       { value: 'alerts', label: 'Alerts' },
     ];
 
+    const isCollapsed = !this.viewport.isShellMobile && this.sidebarCollapsed;
+
     return html`
-      <lustrous-sidebar width="340" label="Sessions navigation">
+      <lustrous-sidebar
+        width="340"
+        label="Sessions navigation"
+        ?collapsed=${isCollapsed}
+        @lustrous-change=${(e: CustomEvent<{ collapsed: boolean }>) => {
+          if (e.target !== e.currentTarget) return;
+          this.sidebarCollapsed = e.detail.collapsed;
+        }}
+      >
         <lustrous-sidebar-header
           label="Riptide"
           logo-href="/"
@@ -233,32 +251,45 @@ export class SessionViewerApp extends LustrousElement {
           <lustrous-icon slot="logo" name="bolt" size="m" tone="primary"></lustrous-icon>
         </lustrous-sidebar-header>
 
-        <lustrous-flex class="sidebar-controls" direction="column" gap="s">
-          <lustrous-search-bar
-            size="s"
-            variant="outlined"
-            placeholder="Filter sessions..."
-            .value=${this.searchQuery}
-            @input=${(e: Event) => {
-              const target = e.target as HTMLInputElement & { value: string };
-              this.searchQuery = target.value ?? '';
-            }}
-            @lustrous-clear=${() => {
-              this.searchQuery = '';
-            }}
-          ></lustrous-search-bar>
+        ${isCollapsed
+          ? html`
+              <lustrous-sidebar-nav label="Quick actions">
+                <lustrous-sidebar-item
+                  class="collapsed-search-trigger"
+                  icon="search"
+                  label="Filter sessions"
+                  @click=${() => void this._expandAndFocusSearch()}
+                ></lustrous-sidebar-item>
+              </lustrous-sidebar-nav>
+            `
+          : html`
+              <lustrous-flex class="sidebar-controls" direction="column" gap="s">
+                <lustrous-search-bar
+                  size="s"
+                  variant="outlined"
+                  placeholder="Filter sessions..."
+                  .value=${this.searchQuery}
+                  @input=${(e: Event) => {
+                    const target = e.target as HTMLInputElement & { value: string };
+                    this.searchQuery = target.value ?? '';
+                  }}
+                  @lustrous-clear=${() => {
+                    this.searchQuery = '';
+                  }}
+                ></lustrous-search-bar>
 
-          <lustrous-segmented-control
-            size="s"
-            label="Filter sessions"
-            .options=${filterOptions}
-            .value=${this.filterMode}
-            @lustrous-change=${(e: CustomEvent<{ value: string }>) => {
-              if (e.target !== e.currentTarget) return;
-              this.filterMode = e.detail.value as SessionFilter;
-            }}
-          ></lustrous-segmented-control>
-        </lustrous-flex>
+                <lustrous-segmented-control
+                  size="s"
+                  label="Filter sessions"
+                  .options=${filterOptions}
+                  .value=${this.filterMode}
+                  @lustrous-change=${(e: CustomEvent<{ value: string }>) => {
+                    if (e.target !== e.currentTarget) return;
+                    this.filterMode = e.detail.value as SessionFilter;
+                  }}
+                ></lustrous-segmented-control>
+              </lustrous-flex>
+            `}
 
         <lustrous-sidebar-scroll-area>
           <lustrous-sidebar-nav label="Recorded sessions">

@@ -76,4 +76,50 @@ describe('<session-viewer-app>', () => {
     await el.updateComplete;
     expect(el.filteredSessions.map((s) => s.id)).toEqual(['sess-webmcp']);
   });
+
+  it('hides search bar and segmented control when sidebar is collapsed and expands on search trigger click', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => SAMPLE_LIST,
+      }),
+    );
+
+    const el = document.createElement('session-viewer-app') as SessionViewerApp;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.sessions.length).toBe(2);
+    });
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    expect(root.querySelector('lustrous-search-bar')).not.toBeNull();
+    expect(root.querySelector('lustrous-segmented-control')).not.toBeNull();
+
+    // Collapse the sidebar via lustrous-change event.
+    const sidebar = root.querySelector('lustrous-sidebar')!;
+    sidebar.dispatchEvent(
+      new CustomEvent('lustrous-change', {
+        detail: { collapsed: true },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+    await el.updateComplete;
+
+    expect(el.sidebarCollapsed).toBe(true);
+    expect(root.querySelector('lustrous-search-bar')).toBeNull();
+    expect(root.querySelector('lustrous-segmented-control')).toBeNull();
+
+    const searchTrigger = root.querySelector('.collapsed-search-trigger') as HTMLElement | null;
+    expect(searchTrigger).not.toBeNull();
+    searchTrigger!.click();
+    await el.updateComplete;
+
+    expect(el.sidebarCollapsed).toBe(false);
+    expect(root.querySelector('lustrous-search-bar')).not.toBeNull();
+  });
 });
