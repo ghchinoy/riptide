@@ -150,9 +150,9 @@ func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (
 	res["output"] = msg
 
 	// Fetch actual URL
-	var currentURL string
-	if err := chromedp.Run(ctx, chromedp.Evaluate("window.location.href", &currentURL)); err != nil {
-		log.Printf("Failed to get current URL: %v", err)
+	currentURL, urlErr := chromedp.Run(ctx, chromedp.Evaluate[string]("window.location.href"))
+	if urlErr != nil {
+		log.Printf("Failed to get current URL: %v", urlErr)
 		currentURL = "unknown"
 	}
 	res["url"] = currentURL

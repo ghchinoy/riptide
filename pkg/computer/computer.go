@@ -28,6 +28,7 @@ import (
 
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/remote"
 	"google.golang.org/genai"
 )
 
@@ -255,7 +256,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 	if opts.AttachURL != "" {
 		emit(EventStatus, fmt.Sprintf("Connecting to remote browser at %s...", opts.AttachURL), nil)
-		allocCtx, allocCancel = chromedp.NewRemoteAllocator(ctx, opts.AttachURL)
+		allocCtx, allocCancel = remote.NewAllocator(ctx, opts.AttachURL)
 
 		tid, err := ResolveTargetID(allocCtx, opts.TabID, opts.TabURLMatch)
 		if err != nil {
@@ -291,18 +292,12 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	if targetID != "" {
 		ctxOpts = append(ctxOpts, chromedp.WithTargetID(targetID))
 	}
+	if isAttachingToExistingTab {
+		ctxOpts = append(ctxOpts, chromedp.WithDetachOnCancel())
+	}
 
 	browserCtx, browserCancel := chromedp.NewContext(allocCtx, ctxOpts...)
-	defer func() {
-		if isAttachingToExistingTab {
-			// Clear TargetID on the context before cancel so chromedp's cleanup goroutine
-			// detaches cleanly without issuing Target.CloseTarget(id) on the user's tab.
-			if c := chromedp.FromContext(browserCtx); c != nil && c.Target != nil {
-				c.Target.TargetID = ""
-			}
-		}
-		browserCancel()
-	}()
+	defer browserCancel()
 	ctx = browserCtx
 
 	// Ensure the target is initialized with the long-lived context and enforce
@@ -311,20 +306,19 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	// ~1280x881 screenshot that shifts normalized [0,1000] Y click coordinates
 	// downward when denormalized against 1024px.
 	vpWidth, vpHeight := 1280, 1024
-	initActions := []chromedp.Action{
-		chromedp.ActionFunc(func(ctx context.Context) error {
+	initActions := []chromedp.Action[chromedp.Void]{
+		chromedp.Func(func(context.Context, *chromedp.Target) error {
 			return nil
 		}),
 	}
 	if !isAttachingToExistingTab {
 		initActions = append(initActions, chromedp.EmulateViewport(int64(vpWidth), int64(vpHeight)))
 	}
-	if err := chromedp.Run(ctx, initActions...); err != nil {
+	if err := chromedp.Do(ctx, initActions...); err != nil {
 		return fmt.Errorf("failed to initialize browser: %w", err)
 	}
 	if isAttachingToExistingTab {
-		var dims []int
-		if err := chromedp.Run(ctx, chromedp.Evaluate(`[window.innerWidth, window.innerHeight]`, &dims)); err == nil && len(dims) == 2 && dims[0] > 0 && dims[1] > 0 {
+		if dims, err := chromedp.Run(ctx, chromedp.Evaluate[[]int](`[window.innerWidth, window.innerHeight]`)); err == nil && len(dims) == 2 && dims[0] > 0 && dims[1] > 0 {
 			vpWidth, vpHeight = dims[0], dims[1]
 		}
 	}
@@ -396,13 +390,12 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	pfCtx, pfCancel := context.WithTimeout(ctx, 30*time.Second)
 
 	if !isAttachingToExistingTab {
-		if err := chromedp.Run(pfCtx, chromedp.Navigate("about:blank")); err != nil {
+		if err := chromedp.Do(pfCtx, chromedp.Navigate("about:blank")); err != nil {
 			pfCancel()
 			return fmt.Errorf("ENVIRONMENT NOT READY: failed to launch browser or navigate to blank page: %w. Please ensure Chrome/Chromium is installed and accessible", err)
 		}
 	}
-	var finalURL string
-	if err := chromedp.Run(pfCtx, chromedp.Location(&finalURL)); err == nil {
+	if finalURL, err := chromedp.Run(pfCtx, chromedp.Location()); err == nil {
 		log.Printf("Pre-flight final URL: %s", finalURL)
 	}
 	pfCancel()
@@ -433,9 +426,8 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	}
 
 	// Debug: Check if DOM is empty
-	var dom string
 	domCtx, domCancel := context.WithTimeout(ctx, 5*time.Second)
-	if err := chromedp.Run(domCtx, chromedp.Evaluate("document.body ? document.body.innerText.substring(0, 500) : 'NO BODY'", &dom)); err == nil {
+	if dom, err := chromedp.Run(domCtx, chromedp.Evaluate[string]("document.body ? document.body.innerText.substring(0, 500) : 'NO BODY'")); err == nil {
 		emit(EventLog, fmt.Sprintf("Initial DOM Content: %q", dom), nil)
 	}
 	domCancel()
@@ -651,7 +643,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				// Debug DOM content
 				var postDom string
 				evalCtx, evalCancel := context.WithTimeout(ctx, 5*time.Second)
-				if err := chromedp.Run(evalCtx, chromedp.Evaluate("document.body ? document.body.innerText.substring(0, 500) : 'NO BODY'", &dom)); err == nil {
+				if dom, err := chromedp.Run(evalCtx, chromedp.Evaluate[string]("document.body ? document.body.innerText.substring(0, 500) : 'NO BODY'")); err == nil {
 					postDom = dom
 					emit(EventLog, fmt.Sprintf("Post-Action DOM Content: %q", postDom), nil)
 				}
@@ -855,17 +847,19 @@ func capturePostActionScreenshot(ctx context.Context, i int, ac actionClass, out
 	log.Printf("Taking post-action screenshot for turn %d (class=%d, settle=%v)...", i+1, ac, settle)
 
 	screenshotCtx, screenshotCancel := context.WithTimeout(ctx, 15*time.Second)
-	err := chromedp.Run(screenshotCtx,
-		chromedp.WaitReady("body"),
+	err := chromedp.Do(screenshotCtx,
+		chromedp.WaitReady(chromedp.CSS("body")),
 		chromedp.Sleep(settle),
-		chromedp.CaptureScreenshot(&newBuf),
 	)
+	if err == nil {
+		newBuf, err = chromedp.Run(screenshotCtx, chromedp.CaptureScreenshot())
+	}
 	screenshotCancel()
 
 	if err != nil {
 		emit(EventLog, fmt.Sprintf("Screenshot failed after %v: %v. Retrying with simpler capture...", time.Since(screenshotStart), err), nil)
 		fallbackCtx, fallbackCancel := context.WithTimeout(ctx, 5*time.Second)
-		err = chromedp.Run(fallbackCtx, chromedp.CaptureScreenshot(&newBuf))
+		newBuf, err = chromedp.Run(fallbackCtx, chromedp.CaptureScreenshot())
 		fallbackCancel()
 	}
 
@@ -896,20 +890,22 @@ func captureInitialScreenshot(ctx context.Context, outputDir string, emit func(E
 
 	var buf []byte
 	initialCtx, initialCancel := context.WithTimeout(ctx, 10*time.Second)
-	err := chromedp.Run(initialCtx,
-		chromedp.WaitReady("body"),
-		chromedp.ActionFunc(func(ctx context.Context) error {
+	err := chromedp.Do(initialCtx,
+		chromedp.WaitReady(chromedp.CSS("body")),
+		chromedp.Func(func(context.Context, *chromedp.Target) error {
 			log.Println("Internal: Browser ready, capturing initial screenshot...")
 			return nil
 		}),
-		chromedp.CaptureScreenshot(&buf),
 	)
+	if err == nil {
+		buf, err = chromedp.Run(initialCtx, chromedp.CaptureScreenshot())
+	}
 	initialCancel()
 
 	if err != nil {
 		emit(EventLog, fmt.Sprintf("Initial screenshot failed: %v. Retrying with simpler capture...", err), nil)
 		screenshotCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		err = chromedp.Run(screenshotCtx, chromedp.CaptureScreenshot(&buf))
+		buf, err = chromedp.Run(screenshotCtx, chromedp.CaptureScreenshot())
 		cancel()
 	}
 

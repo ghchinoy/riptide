@@ -113,7 +113,7 @@ func TestScrollMagnitude(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	if err := chromedp.Run(ctx, chromedp.Navigate(ts.URL), chromedp.WaitReady("body")); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(ts.URL), chromedp.WaitReady(chromedp.CSS("body"))); err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
 
@@ -154,9 +154,9 @@ func TestGemini35Tools_Integration(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := chromedp.NewContext(allocCtx)
 			defer cancel()
-			if err := chromedp.Run(ctx,
+			if err := chromedp.Do(ctx,
 				chromedp.Navigate(ts.URL),
-				chromedp.WaitReady("body"),
+				chromedp.WaitReady(chromedp.CSS("body")),
 			); err != nil {
 				t.Fatalf("navigate: %v", err)
 			}

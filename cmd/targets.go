@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/remote"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -66,7 +67,7 @@ func runTargets(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(commandContext(cmd), 10*time.Second)
 	defer cancel()
 
-	allocCtx, allocCancel := chromedp.NewRemoteAllocator(ctx, cdpURL)
+	allocCtx, allocCancel := remote.NewAllocator(ctx, cdpURL)
 	defer allocCancel()
 
 	targetCtx, targetCancel := chromedp.NewContext(allocCtx)

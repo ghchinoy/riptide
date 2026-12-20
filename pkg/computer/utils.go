@@ -17,21 +17,28 @@ package computer
 import (
 	"context"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
 
 func captureFullPageScreenshot(ctx context.Context, res *[]byte) error {
-	return chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		_, _, contentSize, _, _, _, err := page.GetLayoutMetrics().Do(ctx)
-		if err != nil {
-			return err
-		}
-		width, height := int64(contentSize.Width), int64(contentSize.Height)
-		return chromedp.Run(ctx,
-			chromedp.EmulateViewport(width, height),
-			chromedp.CaptureScreenshot(res),
-			chromedp.EmulateViewport(1280, 1024),
-		)
-	}))
+	metrics, err := chromedp.Call(ctx, page.GetLayoutMetrics, cdp.Empty{})
+	if err != nil {
+		return err
+	}
+	if metrics.CSSContentSize == nil {
+		return nil
+	}
+	width, height := int64(metrics.CSSContentSize.Width), int64(metrics.CSSContentSize.Height)
+	if err := chromedp.Do(ctx, chromedp.EmulateViewport(width, height)); err != nil {
+		return err
+	}
+	buf, err := chromedp.Run(ctx, chromedp.CaptureScreenshot())
+	_ = chromedp.Do(ctx, chromedp.EmulateViewport(1280, 1024))
+	if err != nil {
+		return err
+	}
+	*res = buf
+	return nil
 }

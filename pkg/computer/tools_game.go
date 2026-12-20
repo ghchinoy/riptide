@@ -98,13 +98,13 @@ func handleHoldKey(ctx context.Context, args map[string]any, _, _ int) (any, err
 
 	log.Printf("Holding key %s for %d ms", rawKey, durationMs)
 
-	if err := dispatchFullKeyEvent(ctx, rawKey, input.KeyDown); err != nil {
+	if err := dispatchFullKeyEvent(ctx, rawKey, input.DispatchKeyEventTypeKeyDown); err != nil {
 		return nil, err
 	}
 
 	time.Sleep(time.Duration(durationMs) * time.Millisecond)
 
-	err := dispatchFullKeyEvent(ctx, rawKey, input.KeyUp)
+	err := dispatchFullKeyEvent(ctx, rawKey, input.DispatchKeyEventTypeKeyUp)
 	return fmt.Sprintf("held_%s_%dms", rawKey, durationMs), err
 }
 

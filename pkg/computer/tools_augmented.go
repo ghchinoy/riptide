@@ -25,17 +25,12 @@ import (
 
 func handleGetAccessibilityTree(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	log.Printf("Getting accessibility tree...")
-	var nodes []*accessibility.Node
-	err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		var err error
-		nodes, err = accessibility.GetFullAXTree().Do(ctx)
-		return err
-	}))
+	res, err := chromedp.Call(ctx, accessibility.GetFullAXTree, accessibility.GetFullAXTreeParams{})
 	if err != nil {
 		return nil, err
 	}
 
-	return simplifyAXTree(nodes), nil
+	return simplifyAXTree(res.Nodes), nil
 }
 
 type SimpleAXNode struct {

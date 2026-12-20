@@ -119,7 +119,7 @@ func TestExecutor_Integration(t *testing.T) {
 			defer cancel()
 
 			// Initial navigation for every test to be sure
-			if err := chromedp.Run(ctx, chromedp.Navigate(ts.URL), chromedp.WaitReady("body")); err != nil {
+			if err := chromedp.Do(ctx, chromedp.Navigate(ts.URL), chromedp.WaitReady(chromedp.CSS("body"))); err != nil {
 				t.Fatalf("Failed to navigate: %v", err)
 			}
 			testFn(ctx)
@@ -165,7 +165,7 @@ func TestExecutor_Integration(t *testing.T) {
 		}
 
 		// Ensure blur for change event
-		_ = chromedp.Run(ctx, chromedp.KeyEvent("\r"))
+		_ = chromedp.Do(ctx, chromedp.KeyEvent("\r"))
 		time.Sleep(200 * time.Millisecond)
 
 		mu.Lock()
@@ -195,7 +195,7 @@ func TestExecutor_Integration(t *testing.T) {
 			t.Fatalf("Key failed: %v", err)
 		}
 
-		_ = chromedp.Run(ctx, chromedp.KeyEvent("\r"))
+		_ = chromedp.Do(ctx, chromedp.KeyEvent("\r"))
 		time.Sleep(200 * time.Millisecond)
 
 		mu.Lock()

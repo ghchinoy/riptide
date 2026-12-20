@@ -111,7 +111,7 @@ func init() {
 
 	RegisterTool("go_back", func(ctx context.Context, _ map[string]any, _, _ int) (any, error) {
 		log.Printf("Executing go_back")
-		err := chromedp.Run(ctx, chromedp.NavigateBack())
+		err := chromedp.Do(ctx, chromedp.NavigateBack())
 		return "navigated_back", err
 	})
 
@@ -119,7 +119,7 @@ func init() {
 		log.Printf("Executing go_forward")
 		// NavigateForward can hang if there is no forward history; use JS instead
 		// so it is non-blocking — the browser simply stays on the current page.
-		err := chromedp.Run(ctx, chromedp.Evaluate("window.history.forward()", nil))
+		_, err := chromedp.Run(ctx, chromedp.Evaluate[any]("window.history.forward()"))
 		return "navigated_forward", err
 	})
 }
@@ -131,7 +131,7 @@ func handleNavigateWrapper(ctx context.Context, args map[string]any, w, h int) (
 func handleNavigate(ctx context.Context, args map[string]any) (any, error) {
 	url, _ := args["url"].(string)
 	log.Printf("Navigating to: %s", url)
-	err := chromedp.Run(ctx, chromedp.Navigate(url))
+	err := chromedp.Do(ctx, chromedp.Navigate(url))
 	return "navigated", err
 }
 
@@ -176,7 +176,7 @@ func handleRightClick(ctx context.Context, args map[string]any, width, height in
 	lastMouseX = x
 	lastMouseY = y
 	log.Printf("Right clicking at %f, %f", x, y)
-	err = chromedp.Run(ctx, chromedp.MouseClickXY(x, y, chromedp.ButtonType(input.Right)))
+	err = chromedp.Do(ctx, chromedp.MouseClickXY(x, y, chromedp.ButtonRight))
 	return "right_clicked", err
 }
 
@@ -188,7 +188,7 @@ func handleMiddleClick(ctx context.Context, args map[string]any, width, height i
 	lastMouseX = x
 	lastMouseY = y
 	log.Printf("Middle clicking at %f, %f", x, y)
-	err = chromedp.Run(ctx, chromedp.MouseClickXY(x, y, chromedp.ButtonType(input.Middle)))
+	err = chromedp.Do(ctx, chromedp.MouseClickXY(x, y, chromedp.ButtonMiddle))
 	return "middle_clicked", err
 }
 
@@ -200,11 +200,11 @@ func handleDoubleClick(ctx context.Context, args map[string]any, width, height i
 	lastMouseX = x
 	lastMouseY = y
 	log.Printf("Double clicking at %f, %f", x, y)
-	err = chromedp.Run(ctx, chromedp.MouseClickXY(x, y, chromedp.ClickCount(2)))
+	err = chromedp.Do(ctx, chromedp.MouseClickXY(x, y, chromedp.ClickCount(2)))
 	return "double_clicked", err
 }
 
-// handleTripleClick is a Gemini 3.5 Flash new action (select-all equivalent on text fields).
+// handleTripleClick is a native computer-use action (select-all equivalent on text fields).
 func handleTripleClick(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x, y, err := getCoords(args, width, height)
 	if err != nil {
@@ -213,11 +213,11 @@ func handleTripleClick(ctx context.Context, args map[string]any, width, height i
 	lastMouseX = x
 	lastMouseY = y
 	log.Printf("Triple clicking at %f, %f", x, y)
-	err = chromedp.Run(ctx, chromedp.MouseClickXY(x, y, chromedp.ClickCount(3)))
+	err = chromedp.Do(ctx, chromedp.MouseClickXY(x, y, chromedp.ClickCount(3)))
 	return "triple_clicked", err
 }
 
-// handleMouseDown presses the mouse button without releasing it (3.5 new — used for drag start).
+// handleMouseDown presses the mouse button without releasing it (used for drag start).
 func handleMouseDown(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x, y, err := getCoords(args, width, height)
 	if err != nil {
@@ -226,13 +226,17 @@ func handleMouseDown(ctx context.Context, args map[string]any, width, height int
 	lastMouseX = x
 	lastMouseY = y
 	log.Printf("Mouse down at %f, %f", x, y)
-	err = chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		return input.DispatchMouseEvent(input.MousePressed, x, y).WithButton("left").WithClickCount(1).Do(ctx)
-	}))
+	_, err = chromedp.Call(ctx, input.DispatchMouseEvent, input.DispatchMouseEventParams{
+		Type:       input.DispatchMouseEventTypeMousePressed,
+		X:          x,
+		Y:          y,
+		Button:     input.MouseButtonLeft,
+		ClickCount: 1,
+	})
 	return "mouse_down", err
 }
 
-// handleMouseUp releases the mouse button (3.5 new — used for drag end).
+// handleMouseUp releases the mouse button (used for drag end).
 func handleMouseUp(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x, y, err := getCoords(args, width, height)
 	if err != nil {
@@ -241,9 +245,13 @@ func handleMouseUp(ctx context.Context, args map[string]any, width, height int) 
 	lastMouseX = x
 	lastMouseY = y
 	log.Printf("Mouse up at %f, %f", x, y)
-	err = chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		return input.DispatchMouseEvent(input.MouseReleased, x, y).WithButton("left").WithClickCount(1).Do(ctx)
-	}))
+	_, err = chromedp.Call(ctx, input.DispatchMouseEvent, input.DispatchMouseEventParams{
+		Type:       input.DispatchMouseEventTypeMouseReleased,
+		X:          x,
+		Y:          y,
+		Button:     input.MouseButtonLeft,
+		ClickCount: 1,
+	})
 	return "mouse_up", err
 }
 
@@ -307,7 +315,7 @@ func mapNamedKey(k string) string {
 	}
 }
 
-func dispatchFullKeyEvent(ctx context.Context, rawKey string, eventType input.KeyType) error {
+func dispatchFullKeyEvent(ctx context.Context, rawKey string, eventType input.DispatchKeyEventType) error {
 	norm := strings.ToLower(rawKey)
 	var key, code string
 	var vk int64
@@ -333,40 +341,43 @@ func dispatchFullKeyEvent(ctx context.Context, rawKey string, eventType input.Ke
 		key, code, vk = "Backspace", "Backspace", 8
 	default:
 		mapped := mapNamedKey(rawKey)
-		if eventType == input.KeyDown {
-			return chromedp.Run(ctx, chromedp.KeyEvent(mapped))
+		if eventType == input.DispatchKeyEventTypeKeyDown {
+			return chromedp.Do(ctx, chromedp.KeyEvent(mapped))
 		}
 		return nil
 	}
 
-	return chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		p := input.DispatchKeyEvent(eventType).
-			WithKey(key).
-			WithCode(code).
-			WithWindowsVirtualKeyCode(vk).
-			WithNativeVirtualKeyCode(vk)
-		if key == " " {
-			p = p.WithText(" ").WithUnmodifiedText(" ")
-		} else if key == "Enter" {
-			p = p.WithText("\r").WithUnmodifiedText("\r")
-		}
-		return p.Do(ctx)
-	}))
+	params := input.DispatchKeyEventParams{
+		Type:                  eventType,
+		Key:                   key,
+		Code:                  code,
+		WindowsVirtualKeyCode: vk,
+		NativeVirtualKeyCode:  vk,
+	}
+	if key == " " {
+		params.Text = " "
+		params.UnmodifiedText = " "
+	} else if key == "Enter" {
+		params.Text = "\r"
+		params.UnmodifiedText = "\r"
+	}
+	_, err := chromedp.Call(ctx, input.DispatchKeyEvent, params)
+	return err
 }
 
-// handleKeyDown presses and holds a key (3.5 new).
+// handleKeyDown presses and holds a key.
 func handleKeyDown(ctx context.Context, args map[string]any, _, _ int) (any, error) {
 	rawKey := resolveKeyArg(args)
 	log.Printf("Key down: %s", rawKey)
-	err := dispatchFullKeyEvent(ctx, rawKey, input.KeyDown)
+	err := dispatchFullKeyEvent(ctx, rawKey, input.DispatchKeyEventTypeKeyDown)
 	return "key_down", err
 }
 
-// handleKeyUp releases a held key (3.5 new).
+// handleKeyUp releases a held key.
 func handleKeyUp(ctx context.Context, args map[string]any, _, _ int) (any, error) {
 	rawKey := resolveKeyArg(args)
 	log.Printf("Key up: %s", rawKey)
-	err := dispatchFullKeyEvent(ctx, rawKey, input.KeyUp)
+	err := dispatchFullKeyEvent(ctx, rawKey, input.DispatchKeyEventTypeKeyUp)
 	return "key_up", err
 }
 
@@ -409,20 +420,17 @@ func handleMouseClick(ctx context.Context, args map[string]any, width, height in
 	lastMouseX = x
 	lastMouseY = y
 	log.Printf("Clicking at %f, %f", x, y)
-	var winInfo string
-	if err := chromedp.Run(ctx, chromedp.Evaluate(`"win:" + window.innerWidth + "x" + window.innerHeight + " vp:" + document.documentElement.clientWidth + "x" + document.documentElement.clientHeight`, &winInfo)); err == nil {
+	if winInfo, err := chromedp.Run(ctx, chromedp.Evaluate[string](`"win:" + window.innerWidth + "x" + window.innerHeight + " vp:" + document.documentElement.clientWidth + "x" + document.documentElement.clientHeight`)); err == nil {
 		log.Printf("Dimension Info: %s", winInfo)
 	}
-	var elementAt string
-	if err := chromedp.Run(ctx, chromedp.Evaluate(fmt.Sprintf("document.elementFromPoint(%f, %f)?.tagName || 'NONE'", x, y), &elementAt)); err == nil {
+	if elementAt, err := chromedp.Run(ctx, chromedp.Evaluate[string](fmt.Sprintf("document.elementFromPoint(%f, %f)?.tagName || 'NONE'", x, y))); err == nil {
 		log.Printf("Element at click coords: %s", elementAt)
 	}
-	if err := chromedp.Run(ctx, chromedp.MouseClickXY(x, y)); err != nil {
+	if err := chromedp.Do(ctx, chromedp.MouseClickXY(x, y)); err != nil {
 		return nil, err
 	}
-	_ = chromedp.Run(ctx, chromedp.Sleep(100*time.Millisecond))
-	var foundTag string
-	err = chromedp.Run(ctx, chromedp.Evaluate(fmt.Sprintf(`
+	_ = chromedp.Do(ctx, chromedp.Sleep(100*time.Millisecond))
+	foundTag, err := chromedp.Run(ctx, chromedp.Evaluate[string](fmt.Sprintf(`
 			(function(x, y) {
 				const RADIUS = 100;
 				let bestCandidate = null;
@@ -466,7 +474,7 @@ func handleMouseClick(ctx context.Context, args map[string]any, width, height in
 				}
 				return hit ? hit.tagName + " (No Target Found)" : "NONE";
 			})(%f, %f)
-		`, x, y), &foundTag))
+		`, x, y)))
 	if err == nil {
 		log.Printf("JS Focus Result: %s", foundTag)
 	}
@@ -478,10 +486,9 @@ func handleType(ctx context.Context, args map[string]any, width, height int) (an
 		if _, err := handleMouseClick(ctx, args, width, height); err != nil {
 			return nil, err
 		}
-		_ = chromedp.Run(ctx, chromedp.Sleep(100*time.Millisecond))
+		_ = chromedp.Do(ctx, chromedp.Sleep(100*time.Millisecond))
 	}
-	var activeTag string
-	if err := chromedp.Run(ctx, chromedp.Evaluate("document.activeElement.tagName", &activeTag)); err == nil {
+	if activeTag, err := chromedp.Run(ctx, chromedp.Evaluate[string]("document.activeElement.tagName")); err == nil {
 		log.Printf("Active element tag: %s", activeTag)
 	}
 	text, _ := args["text"].(string)
@@ -489,7 +496,7 @@ func handleType(ctx context.Context, args map[string]any, width, height int) (an
 		text, _ = args["value"].(string)
 	}
 	log.Printf("Typing: %s", text)
-	err := chromedp.Run(ctx, chromedp.Evaluate(fmt.Sprintf(`
+	_, err := chromedp.Run(ctx, chromedp.Evaluate[string](fmt.Sprintf(`
 		(function(txt) {
 			const el = document.activeElement;
 			if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
@@ -504,17 +511,17 @@ func handleType(ctx context.Context, args map[string]any, width, height int) (an
 			}
 			return "not_input";
 		})(%q)
-	`, text), nil))
+	`, text)))
 	return "typed", err
 }
 
 func handleKey(ctx context.Context, args map[string]any, _, _ int) (any, error) {
 	rawKey := resolveKeyArg(args)
 	log.Printf("Pressing Key: %s", rawKey)
-	if err := dispatchFullKeyEvent(ctx, rawKey, input.KeyDown); err != nil {
+	if err := dispatchFullKeyEvent(ctx, rawKey, input.DispatchKeyEventTypeKeyDown); err != nil {
 		return nil, err
 	}
-	err := dispatchFullKeyEvent(ctx, rawKey, input.KeyUp)
+	err := dispatchFullKeyEvent(ctx, rawKey, input.DispatchKeyEventTypeKeyUp)
 	return "pressed", err
 }
 
@@ -559,17 +566,17 @@ func handleScroll(ctx context.Context, args map[string]any, width, height int) (
 	if args["x"] != nil && args["y"] != nil && dx == 0 && dy == 0 {
 		x, y, _ := getCoords(args, width, height)
 		log.Printf("Scrolling to coordinate: %f, %f", x, y)
-		err := chromedp.Run(ctx, chromedp.Evaluate(fmt.Sprintf("window.scrollTo(%f, %f)", x, y), nil))
+		_, err := chromedp.Run(ctx, chromedp.Evaluate[any](fmt.Sprintf("window.scrollTo(%f, %f)", x, y)))
 		return "scrolled_to_coords", err
 	}
 
 	log.Printf("Scrolling by delta: dx=%f, dy=%f", dx, dy)
-	err := chromedp.Run(ctx, chromedp.Evaluate(
-		fmt.Sprintf("window.scrollBy({top: %f, left: %f, behavior: 'smooth'})", dy, dx), nil))
+	_, err := chromedp.Run(ctx, chromedp.Evaluate[any](
+		fmt.Sprintf("window.scrollBy({top: %f, left: %f, behavior: 'smooth'})", dy, dx)))
 	if err != nil {
 		return nil, err
 	}
-	err = chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
+	err = chromedp.Do(ctx, chromedp.Sleep(500*time.Millisecond))
 	return "scrolled", err
 }
 
@@ -583,7 +590,7 @@ func handleWait(ctx context.Context, args map[string]any, _, _ int) (any, error)
 	log.Printf("Waiting for %f seconds", seconds)
 	// Use float64 multiplication before converting to Duration to avoid truncation
 	// of sub-second values (e.g. 0.1s → 100ms, not 0s).
-	err := chromedp.Run(ctx, chromedp.Sleep(time.Duration(seconds*float64(time.Second))))
+	err := chromedp.Do(ctx, chromedp.Sleep(time.Duration(seconds*float64(time.Second))))
 	return "waited", err
 }
 
@@ -600,41 +607,53 @@ func handleDragAndDrop(ctx context.Context, args map[string]any, width, height i
 		return nil, fmt.Errorf("missing destination coordinates")
 	}
 	log.Printf("Dragging from (%f, %f) to (%f, %f)", x1, y1, x2, y2)
-	var elementStart string
-	if err := chromedp.Run(ctx, chromedp.Evaluate(fmt.Sprintf("document.elementFromPoint(%f, %f)?.tagName || 'NONE'", x1, y1), &elementStart)); err == nil {
+	if elementStart, err := chromedp.Run(ctx, chromedp.Evaluate[string](fmt.Sprintf("document.elementFromPoint(%f, %f)?.tagName || 'NONE'", x1, y1))); err == nil {
 		log.Printf("Element at drag start: %s", elementStart)
 	}
-	var elementEnd string
-	if err := chromedp.Run(ctx, chromedp.Evaluate(fmt.Sprintf("document.elementFromPoint(%f, %f)?.tagName || 'NONE'", x2, y2), &elementEnd)); err == nil {
+	if elementEnd, err := chromedp.Run(ctx, chromedp.Evaluate[string](fmt.Sprintf("document.elementFromPoint(%f, %f)?.tagName || 'NONE'", x2, y2))); err == nil {
 		log.Printf("Element at drag end: %s", elementEnd)
 	}
-	err = chromedp.Run(ctx,
-		chromedp.ActionFunc(func(ctx context.Context) error {
-			if err := input.DispatchMouseEvent(input.MouseMoved, x1, y1).Do(ctx); err != nil {
-				return err
-			}
-			if err := input.DispatchMouseEvent(input.MousePressed, x1, y1).WithButton("left").WithClickCount(1).Do(ctx); err != nil {
-				return err
-			}
-			return nil
-		}),
-		chromedp.Sleep(200*time.Millisecond),
-		chromedp.ActionFunc(func(ctx context.Context) error {
-			if err := input.DispatchMouseEvent(input.MouseMoved, x2, y2).WithButtons(1).Do(ctx); err != nil {
-				return err
-			}
-			return nil
-		}),
-		chromedp.Sleep(200*time.Millisecond),
-		chromedp.ActionFunc(func(ctx context.Context) error {
-			if err := input.DispatchMouseEvent(input.MouseReleased, x2, y2).WithButton("left").WithClickCount(1).Do(ctx); err != nil {
-				return err
-			}
-			return nil
-		}),
-	)
-	_ = chromedp.Run(ctx, chromedp.Sleep(100*time.Millisecond))
-	return "dragged", err
+	if _, err := chromedp.Call(ctx, input.DispatchMouseEvent, input.DispatchMouseEventParams{
+		Type: input.DispatchMouseEventTypeMouseMoved,
+		X:    x1,
+		Y:    y1,
+	}); err != nil {
+		return "dragged", err
+	}
+	if _, err := chromedp.Call(ctx, input.DispatchMouseEvent, input.DispatchMouseEventParams{
+		Type:       input.DispatchMouseEventTypeMousePressed,
+		X:          x1,
+		Y:          y1,
+		Button:     input.MouseButtonLeft,
+		ClickCount: 1,
+	}); err != nil {
+		return "dragged", err
+	}
+	if err := chromedp.Do(ctx, chromedp.Sleep(200*time.Millisecond)); err != nil {
+		return "dragged", err
+	}
+	if _, err := chromedp.Call(ctx, input.DispatchMouseEvent, input.DispatchMouseEventParams{
+		Type:    input.DispatchMouseEventTypeMouseMoved,
+		X:       x2,
+		Y:       y2,
+		Buttons: 1,
+	}); err != nil {
+		return "dragged", err
+	}
+	if err := chromedp.Do(ctx, chromedp.Sleep(200*time.Millisecond)); err != nil {
+		return "dragged", err
+	}
+	if _, err := chromedp.Call(ctx, input.DispatchMouseEvent, input.DispatchMouseEventParams{
+		Type:       input.DispatchMouseEventTypeMouseReleased,
+		X:          x2,
+		Y:          y2,
+		Button:     input.MouseButtonLeft,
+		ClickCount: 1,
+	}); err != nil {
+		return "dragged", err
+	}
+	_ = chromedp.Do(ctx, chromedp.Sleep(100*time.Millisecond))
+	return "dragged", nil
 }
 
 func handleHover(ctx context.Context, args map[string]any, width, height int) (any, error) {
@@ -645,9 +664,11 @@ func handleHover(ctx context.Context, args map[string]any, width, height int) (a
 	lastMouseX = x
 	lastMouseY = y
 	log.Printf("Hovering at (%f, %f)", x, y)
-	err = chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		return input.DispatchMouseEvent(input.MouseMoved, x, y).Do(ctx)
-	}))
+	_, err = chromedp.Call(ctx, input.DispatchMouseEvent, input.DispatchMouseEventParams{
+		Type: input.DispatchMouseEventTypeMouseMoved,
+		X:    x,
+		Y:    y,
+	})
 	return "hovered", err
 }
 
@@ -657,8 +678,7 @@ func handleGetComputedStyle(ctx context.Context, args map[string]any, width, hei
 		return nil, err
 	}
 	log.Printf("Inspecting element at (%f, %f)", x, y)
-	var style map[string]any
-	err = chromedp.Run(ctx, chromedp.Evaluate(fmt.Sprintf(`
+	style, err := chromedp.Run(ctx, chromedp.Evaluate[map[string]any](fmt.Sprintf(`
 		(function(x, y) {
 			const el = document.elementFromPoint(x, y);
 			if (!el) return { error: "no element at coordinates" };
@@ -690,14 +710,13 @@ func handleGetComputedStyle(ctx context.Context, args map[string]any, width, hei
 				}
 			};
 		})(%f, %f)
-	`, x, y), &style))
+	`, x, y)))
 	return style, err
 }
 
 func handleGetPageLayout(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	log.Printf("Scanning page for interactive elements...")
-	var elements []any
-	err := chromedp.Run(ctx, chromedp.Evaluate(`
+	elements, err := chromedp.Run(ctx, chromedp.Evaluate[[]any](`
 		(function() {
 			const results = [];
 			const interactive = document.querySelectorAll('button, input, textarea, a, [role="button"], [role="checkbox"], [role="slider"], [tabindex]');
@@ -726,6 +745,6 @@ func handleGetPageLayout(ctx context.Context, args map[string]any, width, height
 			});
 			return results;
 		})()
-	`, &elements))
+	`))
 	return elements, err
 }

@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/target"
-	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/remote"
 )
 
 func TestMatchTargetID_DirectTabID(t *testing.T) {
@@ -76,7 +76,7 @@ func TestResolveTargetID_NotInvalidContext(t *testing.T) {
 	defer cancel()
 
 	// Use an unallocated local port where Chrome is not running
-	allocCtx, allocCancel := chromedp.NewRemoteAllocator(ctx, "http://127.0.0.1:59999")
+	allocCtx, allocCancel := remote.NewAllocator(ctx, "http://127.0.0.1:59999")
 	defer allocCancel()
 
 	_, err := ResolveTargetID(allocCtx, "", "example.com")
