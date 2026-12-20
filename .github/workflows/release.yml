@@ -27,6 +27,9 @@ jobs:
       - name: Run tests
         run: go test ./pkg/... ./cmd/... ./suites/... ./internal/...
 
+      - name: Set SOURCE_DATE_EPOCH to the commit time
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)" >> "$GITHUB_ENV"
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:
@@ -35,6 +38,5 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Optional: set HOMEBREW_TAP_GITHUB_TOKEN to push the Homebrew formula.
-          # Create a PAT with repo scope and add it as a repository secret.
-          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          # Accepts either RELEASE_TOKEN (shared with binder) or HOMEBREW_TAP_GITHUB_TOKEN.
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.HOMEBREW_TAP_GITHUB_TOKEN }}

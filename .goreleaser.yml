@@ -7,8 +7,7 @@ project_name: riptide
 
 before:
   hooks:
-    - go mod tidy
-    - go mod verify
+    - go build -o /dev/null .
 
 builds:
   - id: riptide
@@ -22,6 +21,8 @@ builds:
       - arm64
     env:
       - CGO_ENABLED=0
+    flags:
+      - -trimpath
     ldflags:
       - -s -w
       - -X github.com/ghchinoy/riptide/cmd.Version={{ .Version }}
@@ -33,7 +34,6 @@ archives:
     name_template: "riptide_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     formats:
       - tar.gz
-    # Windows would use zip, but we're not targeting it.
     files:
       - LICENSE
       - README.md
@@ -63,7 +63,7 @@ changelog:
       regexp: "^perf"
       order: 2
     - title: "Other Changes"
-      order: 999
+      regexp: 999
 
 release:
   github:
@@ -75,9 +75,14 @@ release:
   header: |
     ## Riptide {{ .Tag }}
 
-    A Gemini agent harness for browser computer use.
+    A Gemini agent harness for browser computer use and WebMCP.
 
-    **Install:**
+    **Install via Homebrew:**
+    ```sh
+    brew install ghchinoy/tap/riptide
+    ```
+
+    **Or install script / tarball:**
     ```sh
     curl -fsSL https://raw.githubusercontent.com/ghchinoy/riptide/main/scripts/install.sh | sh
     ```
@@ -96,8 +101,14 @@ homebrew_casks:
       token: '{{ if index .Env "HOMEBREW_TAP_GITHUB_TOKEN" }}{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}{{ end }}'
     directory: Casks
     homepage: "https://github.com/ghchinoy/riptide"
-    description: "A Gemini agent harness for browser computer use"
+    description: "A Gemini agent harness for browser computer use and WebMCP"
     license: "Apache-2.0"
+    hooks:
+      post:
+        install: |
+          if OS.mac?
+            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/riptide"]
+          end
     commit_author:
       name: goreleaserbot
       email: bot@goreleaser.com

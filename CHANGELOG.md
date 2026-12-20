@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-20
+
+_Release pipeline & CI fix publishing downloadable cross-platform binaries and Homebrew Cask metadata._
+
+### Fixed
+
+- **Ubuntu 24.04 CI Chrome Sandbox:** Added `chromedp.NoSandbox` to legacy Chrome integration tests (`TestExecutor_Integration`, `TestStatusReporting`, `TestScrollMagnitude`, `TestGemini35Tools_Integration`) so GitHub Actions `ubuntu-latest` CI and Release workflows pass cleanly.
+- **Reproducible GoReleaser & Homebrew Cask Publishing:** Added `-trimpath`, `SOURCE_DATE_EPOCH`, macOS quarantine `postflight` hook for `ghchinoy/homebrew-tap` (`Casks/riptide.rb`), and `RELEASE_TOKEN` / `HOMEBREW_TAP_GITHUB_TOKEN` support in `.github/workflows/release.yml`.
+
 ## [0.2.0] - 2026-12-20
 
 _Major harness release introducing Chrome 159+ WebMCP hybrid execution, Gemini Helium default model support, session-scoped secret injection with automatic log redaction, and the modernized Lustrous Lit Session Viewer._
@@ -124,5 +133,6 @@ _The entries below predate structured versioning and use the original date/issue
 
 _See the [Unreleased] section above for the full Gemini 3.5 Flash upgrade landed on this date._
 
-[Unreleased]: https://github.com/ghchinoy/riptide/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ghchinoy/riptide/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/ghchinoy/riptide/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ghchinoy/riptide/compare/v0.1.0...v0.2.0
