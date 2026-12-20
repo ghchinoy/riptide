@@ -35,6 +35,9 @@ const (
 	// (action, url) pair has repeated 3+ consecutive times. A synthetic
 	// correction is injected into history to break the cycle.
 	EventLoop EventType = "loop"
+	// EventWebMCP is emitted for WebMCP tool discovery, execution,
+	// consequential confirmation gates, and untrusted-content tagging.
+	EventWebMCP EventType = "webmcp"
 )
 
 // Event represents a single update from the computer loop.

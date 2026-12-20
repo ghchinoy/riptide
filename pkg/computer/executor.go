@@ -135,10 +135,12 @@ func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (
 	// Dynamic Timeout Selection (TODO: move timeouts into registry metadata?)
 	timeout := 20 * time.Second
 	switch action {
-	case "navigate", "search":
+	case "navigate", "search", "webmcp_execute_tool":
 		timeout = 60 * time.Second
 	case "get_page_layout", "scan_page", "get_accessibility_tree":
 		timeout = 30 * time.Second
+	case "webmcp_list_tools":
+		timeout = 15 * time.Second
 	case "key", "press_key", "hover", "hover_at":
 		timeout = 10 * time.Second
 	}

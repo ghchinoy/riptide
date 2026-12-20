@@ -84,6 +84,9 @@ session:
   max_turns: %d      # Raised to 20 to match Python reference; complex SPAs need 15-20 turns
   max_screenshots: %d
   axt: %v
+  webmcp: %v
+  allow_consequential_webmcp: %v
+  webmcp_include_debugging: %v
   transparent_ua: %v
   user_agent: "%s"
   gif: false
@@ -110,6 +113,9 @@ viewer:
 			viper.GetInt("session.max_turns"),
 			viper.GetInt("session.max_screenshots"),
 			viper.GetBool("session.axt"),
+			viper.GetBool("session.webmcp"),
+			viper.GetBool("session.allow_consequential_webmcp"),
+			viper.GetBool("session.webmcp_include_debugging"),
 			viper.GetBool("session.transparent_ua"),
 			viper.GetString("session.user_agent"),
 			viper.GetBool("tui.enabled"),
@@ -149,7 +155,9 @@ var configShowCmd = &cobra.Command{
 			"model.name", "model.thinking_budget", "model.thinking_level",
 			"browser.attach_url", "browser.tab_id", "browser.tab_url_match",
 			"session.max_turns", "session.max_screenshots",
-			"session.axt", "session.transparent_ua",
+			"session.axt", "session.webmcp",
+			"session.allow_consequential_webmcp", "session.webmcp_include_debugging",
+			"session.transparent_ua",
 			"session.gif", "session.show_browser", "session.mode",
 			"tui.enabled", "tui.quit_on_exit", "tui.high_contrast",
 			"sessions.dir",
@@ -203,7 +211,9 @@ var configShowCmd = &cobra.Command{
 			{"Browser Attach", []string{"browser.attach_url", "browser.tab_id", "browser.tab_url_match"}},
 			{"Session Defaults", []string{
 				"session.max_turns", "session.max_screenshots",
-				"session.axt", "session.transparent_ua", "session.gif",
+				"session.axt", "session.webmcp",
+				"session.allow_consequential_webmcp", "session.webmcp_include_debugging",
+				"session.transparent_ua", "session.gif",
 				"session.show_browser", "session.mode",
 			}},
 			{"TUI", []string{"tui.enabled", "tui.quit_on_exit", "tui.high_contrast"}},

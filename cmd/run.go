@@ -80,6 +80,9 @@ func init() {
 	f.Bool("gif", false, "Generate a session.gif replay")
 	f.Bool("show-browser", false, "Show the Chrome window (disable headless)")
 	f.Bool("axt", false, "Inject Accessibility Tree alongside screenshots")
+	f.Bool("webmcp", true, "Enable automatic WebMCP tool discovery and execution (session.webmcp)")
+	f.Bool("allow-consequential-webmcp", false, "Auto-approve WebMCP tools with annotations.consequentialHint (default: require confirmation)")
+	f.Bool("webmcp-include-debugging", false, "Expose WebMCP tools with annotations.debugging to the model")
 	f.String("mode", "", "Operation mode: default | audit")
 	f.Bool("tui", false, "Use the interactive TUI (overrides tui.enabled config)")
 	f.Bool("quit-on-exit", false, "Auto-exit TUI when session finishes")
@@ -142,6 +145,9 @@ func runSession(cmd *cobra.Command, _ []string) error {
 	makeGif := resolveBool("gif", "session.gif")
 	showBrowser := resolveBool("show-browser", "session.show_browser")
 	useAXT := resolveBool("axt", "session.axt")
+	useWebMCP := resolveBool("webmcp", "session.webmcp")
+	allowConsequentialWebMCP := resolveBool("allow-consequential-webmcp", "session.allow_consequential_webmcp")
+	webMCPIncludeDebugging := resolveBool("webmcp-include-debugging", "session.webmcp_include_debugging")
 	mode := resolveString("mode", "session.mode")
 	useTUI := resolveBool("tui", "tui.enabled")
 	quitOnExit := resolveBool("quit-on-exit", "tui.quit_on_exit")
@@ -238,9 +244,12 @@ func runSession(cmd *cobra.Command, _ []string) error {
 		MakeGif:          makeGif,
 		ShowBrowser:      showBrowser,
 		DebugScreenshots: debugScreenshots,
-		UserAgent:        ua,
-		UseAXT:           useAXT,
-		MaxTurns:         maxTurns,
+		UserAgent:                ua,
+		UseAXT:                   useAXT,
+		UseWebMCP:                useWebMCP,
+		AllowConsequentialWebMCP: allowConsequentialWebMCP,
+		WebMCPIncludeDebugging:   webMCPIncludeDebugging,
+		MaxTurns:                 maxTurns,
 		MaxScreenshots:   maxScreenshots,
 		Mode:             mode,
 		ModelName:        modelName,

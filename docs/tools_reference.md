@@ -34,6 +34,8 @@ These are capabilities injected by Riptide into the LLM's context using standard
 | `get_page_layout` | `handleGetPageLayout` | Returns a JSON bounding box map of all interactive elements. |
 | `get_accessibility_tree` | `handleGetAccessibilityTree` | Returns the simplified Chrome Accessibility Tree. |
 | `get_computed_style` | `handleGetComputedStyle` | Given X/Y coordinates, returns exact CSS values (colors, visibility, margins). |
+| `webmcp_list_tools` | `handleWebMCPListTools` | Lists structured WebMCP tools exposed by the active page (`document.modelContext.getTools()`), filtering `annotations.debugging` unless opted in. |
+| `webmcp_execute_tool` | `handleWebMCPExecuteTool` | Invokes a page WebMCP tool via Chrome 159+ `executeTool(toolObj, argsObj)` with fail-closed `consequentialHint` pre-execution confirmation and `untrustedContentHint` provenance wrapping. |
 
 ## 3. Alias Mappers (Anti-Hallucination Patches)
 The Gemini model occasionally hallucinates tool names or uses legacy legacy formats. If these are sent back to Vertex AI in a `FunctionResponse`, the API throws a `400 Invalid Argument` error. Riptide intercepts these locally and maps them to valid actions to preserve loop stability.

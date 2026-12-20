@@ -239,6 +239,19 @@ func (m Model) handleEventMsg(msg eventMsg) (tea.Model, tea.Cmd) {
 		}
 	case computer.EventSafety:
 		m.safetyPrompt = "🚨 " + msg.Message
+	case computer.EventWebMCP:
+		wrapped := lipgloss.NewStyle().Width(m.viewport.Width - 2).Render("🔌 WebMCP: " + msg.Message)
+		m.logs = append(m.logs, m.styles.Info.Render(wrapped))
+	case computer.EventLoop:
+		wrapped := lipgloss.NewStyle().Width(m.viewport.Width - 2).Render("🔁 " + msg.Message)
+		m.logs = append(m.logs, m.styles.Info.Render(wrapped))
+	case computer.EventPromptInjection:
+		m.logs = append(m.logs, m.styles.Error.Render("🛡️ Prompt Injection: "+msg.Message))
+		m.finished = true
+		m.status = "🛡️ Prompt Injection Detected"
+		if m.autoExit {
+			return m, tea.Quit
+		}
 	}
 	m.viewport.SetContent(strings.Join(m.logs, "\n"))
 	m.viewport.GotoBottom()
