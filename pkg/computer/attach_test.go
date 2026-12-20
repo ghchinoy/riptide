@@ -30,7 +30,7 @@ func TestMatchTargetID_DirectTabID(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if got != "ABC-123" {
-		t.Errorf("got %q, want ABC-123", got)
+		t.Errorf("MatchTargetID(nil, %q, %q) = %q, want %q", "ABC-123", "", got, "ABC-123")
 	}
 }
 
@@ -40,7 +40,7 @@ func TestMatchTargetID_BothEmpty(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if got != "" {
-		t.Errorf("got %q, want empty string", got)
+		t.Errorf("MatchTargetID(nil, %q, %q) = %q, want %q", "", "", got, "")
 	}
 }
 
@@ -56,7 +56,7 @@ func TestMatchTargetID_URLMatchSuccess(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if got != "t3" {
-		t.Errorf("got %q, want t3", got)
+		t.Errorf("MatchTargetID(targets, %q, %q) = %q, want %q", "", "example.com", got, "t3")
 	}
 }
 
@@ -67,7 +67,7 @@ func TestMatchTargetID_URLMatchNotFound(t *testing.T) {
 
 	_, err := MatchTargetID(targets, "", "nonexistent")
 	if err == nil {
-		t.Fatal("expected error, got nil")
+		t.Fatalf("MatchTargetID(targets, %q, %q) succeeded, want error", "", "nonexistent")
 	}
 }
 
@@ -81,7 +81,7 @@ func TestResolveTargetID_NotInvalidContext(t *testing.T) {
 
 	_, err := ResolveTargetID(allocCtx, "", "example.com")
 	if err == nil {
-		t.Fatal("expected connection error, got nil")
+		t.Fatalf("ResolveTargetID(allocCtx, %q, %q) succeeded, want connection error", "", "example.com")
 	}
 	if strings.Contains(err.Error(), "invalid context") {
 		t.Fatalf("ResolveTargetID failed with 'invalid context'; wanted real dial/connection error, got: %v", err)

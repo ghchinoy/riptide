@@ -75,7 +75,7 @@ func init() {
 	})
 }
 
-func handleHoldKey(ctx context.Context, args map[string]interface{}, _, _ int) (interface{}, error) {
+func handleHoldKey(ctx context.Context, args map[string]any, _, _ int) (any, error) {
 	rawKey := resolveKeyArg(args)
 	if rawKey == "" {
 		return nil, fmt.Errorf("no key provided for hold_key")
@@ -108,9 +108,9 @@ func handleHoldKey(ctx context.Context, args map[string]interface{}, _, _ int) (
 	return fmt.Sprintf("held_%s_%dms", rawKey, durationMs), err
 }
 
-func handlePressKeys(ctx context.Context, args map[string]interface{}, w, h int) (interface{}, error) {
+func handlePressKeys(ctx context.Context, args map[string]any, w, h int) (any, error) {
 	var keys []string
-	if kList, ok := args["keys"].([]interface{}); ok {
+	if kList, ok := args["keys"].([]any); ok {
 		for _, item := range kList {
 			if s, ok := item.(string); ok && s != "" {
 				keys = append(keys, s)
@@ -147,7 +147,7 @@ func handlePressKeys(ctx context.Context, args map[string]interface{}, w, h int)
 	log.Printf("Pressing key sequence %v with %d ms interval", keys, intervalMs)
 
 	for i, key := range keys {
-		if _, err := handleKey(ctx, map[string]interface{}{"key": key}, w, h); err != nil {
+		if _, err := handleKey(ctx, map[string]any{"key": key}, w, h); err != nil {
 			return nil, fmt.Errorf("error pressing key %s at index %d: %w", key, i, err)
 		}
 		if i < len(keys)-1 {

@@ -17,7 +17,9 @@
 // Discovered during live Tier 1 validation: chromedp occasionally returns a
 // zero-byte screenshot buffer on a freshly-created target. Appending an empty
 // InlineData blob caused the Vertex API to reject the entire request with:
-//   400: parts[1].data: required oneof field 'data' must have one initialized field
+//
+//	400: parts[1].data: required oneof field 'data' must have one initialized field
+//
 // The guard omits empty blobs from both the initial message and FunctionResponse.
 package computer
 
@@ -44,7 +46,7 @@ func buildInitialContent(prompt string, buf []byte) *genai.Content {
 
 // buildFunctionResponse replicates the post-action FunctionResponse logic:
 // screenshot attached only when non-empty.
-func buildFunctionResponse(name string, result map[string]interface{}, buf []byte) *genai.Part {
+func buildFunctionResponse(name string, result map[string]any, buf []byte) *genai.Part {
 	p := &genai.Part{
 		FunctionResponse: &genai.FunctionResponse{Name: name, Response: result},
 	}
@@ -81,7 +83,7 @@ func TestEmptyScreenshot_InitialMessageOmitsEmptyBlob(t *testing.T) {
 	}
 	// Only the text part should remain.
 	if len(c.Parts) != 1 {
-		t.Errorf("expected 1 part (text only) for empty screenshot, got %d", len(c.Parts))
+		t.Errorf("len(buildInitialContent(%q, empty).Parts) = %d, want 1", "do a task", len(c.Parts))
 	}
 	if c.Parts[0].Text == "" {
 		t.Error("text prompt must be preserved even when screenshot is empty")
@@ -94,12 +96,12 @@ func TestEmptyScreenshot_InitialMessageKeepsNonEmptyBlob(t *testing.T) {
 		t.Error("non-empty screenshot incorrectly flagged as empty")
 	}
 	if len(c.Parts) != 2 {
-		t.Errorf("expected 2 parts (text + screenshot), got %d", len(c.Parts))
+		t.Errorf("len(buildInitialContent(%q, nonEmpty).Parts) = %d, want 2", "do a task", len(c.Parts))
 	}
 }
 
 func TestEmptyScreenshot_FunctionResponseOmitsEmptyBlob(t *testing.T) {
-	p := buildFunctionResponse("click", map[string]interface{}{"output": "clicked"}, []byte{})
+	p := buildFunctionResponse("click", map[string]any{"output": "clicked"}, []byte{})
 	c := &genai.Content{Role: "user", Parts: []*genai.Part{p}}
 	if hasEmptyInlineData(c) {
 		t.Error("empty post-action screenshot must NOT produce an empty InlineData blob")
@@ -109,13 +111,13 @@ func TestEmptyScreenshot_FunctionResponseOmitsEmptyBlob(t *testing.T) {
 		t.Error("function response result must be preserved even without screenshot")
 	}
 	if len(p.FunctionResponse.Parts) != 0 {
-		t.Errorf("expected 0 screenshot parts for empty buffer, got %d", len(p.FunctionResponse.Parts))
+		t.Errorf("len(buildFunctionResponse(%q, ..., empty).FunctionResponse.Parts) = %d, want 0", "click", len(p.FunctionResponse.Parts))
 	}
 }
 
 func TestEmptyScreenshot_FunctionResponseKeepsNonEmptyBlob(t *testing.T) {
-	p := buildFunctionResponse("click", map[string]interface{}{"output": "clicked"}, []byte("realpng"))
+	p := buildFunctionResponse("click", map[string]any{"output": "clicked"}, []byte("realpng"))
 	if len(p.FunctionResponse.Parts) != 1 {
-		t.Errorf("expected 1 screenshot part for non-empty buffer, got %d", len(p.FunctionResponse.Parts))
+		t.Errorf("len(buildFunctionResponse(%q, ..., nonEmpty).FunctionResponse.Parts) = %d, want 1", "click", len(p.FunctionResponse.Parts))
 	}
 }

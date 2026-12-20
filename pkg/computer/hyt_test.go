@@ -132,9 +132,9 @@ func TestThrashWindow_UrlDifferentiates(t *testing.T) {
 
 func TestThrashWindow_KeyDifferentiates(t *testing.T) {
 	w := newThrashWindow(9)
-	w.recordAction("press_key", "https://a.com", map[string]interface{}{"key": "ArrowDown"}, "Progress 1%")
-	w.recordAction("press_key", "https://a.com", map[string]interface{}{"key": "ArrowRight"}, "Progress 2%")
-	w.recordAction("press_key", "https://a.com", map[string]interface{}{"key": "ArrowDown"}, "Progress 3%")
+	w.recordAction("press_key", "https://a.com", map[string]any{"key": "ArrowDown"}, "Progress 1%")
+	w.recordAction("press_key", "https://a.com", map[string]any{"key": "ArrowRight"}, "Progress 2%")
+	w.recordAction("press_key", "https://a.com", map[string]any{"key": "ArrowDown"}, "Progress 3%")
 	if w.repeating(3) {
 		t.Error("different keys in sequence should not trigger loop detection")
 	}
@@ -142,9 +142,9 @@ func TestThrashWindow_KeyDifferentiates(t *testing.T) {
 
 func TestThrashWindow_DOMStateDifferentiates(t *testing.T) {
 	w := newThrashWindow(9)
-	w.recordAction("press_key", "https://a.com", map[string]interface{}{"key": "ArrowRight"}, "Progress 1%")
-	w.recordAction("press_key", "https://a.com", map[string]interface{}{"key": "ArrowRight"}, "Progress 2%")
-	w.recordAction("press_key", "https://a.com", map[string]interface{}{"key": "ArrowRight"}, "Progress 3%")
+	w.recordAction("press_key", "https://a.com", map[string]any{"key": "ArrowRight"}, "Progress 1%")
+	w.recordAction("press_key", "https://a.com", map[string]any{"key": "ArrowRight"}, "Progress 2%")
+	w.recordAction("press_key", "https://a.com", map[string]any{"key": "ArrowRight"}, "Progress 3%")
 	if w.repeating(3) {
 		t.Error("same key with changing DOM state (e.g. progress advancing) should not trigger loop detection")
 	}
@@ -171,7 +171,7 @@ func TestThrashWindow_SlidingWindowDropsOld(t *testing.T) {
 	w.record("click", "https://a.com")
 	w.record("click", "https://a.com")
 	w.record("navigate", "https://b.com") // breaks the run
-	w.record("click", "https://a.com")   // after push, click|a dropped off the front
+	w.record("click", "https://a.com")    // after push, click|a dropped off the front
 	// Now window is: [click|a, navigate|b, click|a] — last 3 are not identical
 	if w.repeating(3) {
 		t.Error("sliding window should have dropped the oldest entry, breaking the run")

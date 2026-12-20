@@ -11,11 +11,14 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
+  "engines": {
+    "node": ">=22.23.4"
+  },
   "dependencies": {
-    "@material/web": "^2.4.1",
+    "@material/web": "^2.5.0",
     "@vaadin/router": "^2.0.1",
-    "lit": "^3.3.2",
-    "typescript": "^5.9.3",
-    "vite": "^7.3.7"
+    "lit": "^3.3.3",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
   }
 }

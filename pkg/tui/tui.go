@@ -15,26 +15,26 @@
 package tui
 
 import (
-        "encoding/json"
-        "fmt"
-        "os"
-        "path/filepath"
-        "regexp"
-        "strings"
+	"encoding/json"
+	"fmt"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/ghchinoy/riptide/pkg/computer"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 )
 
 type eventMsg computer.Event
 
 type Model struct {
-        theme  Theme
-        styles Styles
+	theme  Theme
+	styles Styles
 
-        spinner spinner.Model
+	spinner  spinner.Model
 	viewport viewport.Model
 
 	jsonViewport viewport.Model
@@ -55,14 +55,14 @@ type Model struct {
 
 	ready bool
 
-	        autoExit bool
-	
-	        sessionsDir string
-	
-	        sessionID string
-	
-	        // JSON View
-		lastJSON string
+	autoExit bool
+
+	sessionsDir string
+
+	sessionID string
+
+	// JSON View
+	lastJSON string
 
 	showJSON bool
 
@@ -80,25 +80,25 @@ type Model struct {
 }
 
 func NewModel(sessionsDir, sessionID string, autoExit, highContrast bool) Model {
-        s := spinner.New()
-        s.Spinner = spinner.Dot
-        s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
+	s := spinner.New()
+	s.Spinner = spinner.Dot
+	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
 
-        theme := DefaultTheme()
-        if highContrast {
-                theme = HighContrastTheme()
-        }
+	theme := DefaultTheme()
+	if highContrast {
+		theme = HighContrastTheme()
+	}
 
-        return Model{
-                theme:         theme,
-                styles:        MakeStyles(theme),
-                spinner:       s,
-                status:        "Initializing...",
-                safetyChannel: make(chan bool),
-                autoExit:      autoExit,
-                sessionsDir:   sessionsDir,
-                sessionID:     sessionID,
-        }
+	return Model{
+		theme:         theme,
+		styles:        MakeStyles(theme),
+		spinner:       s,
+		status:        "Initializing...",
+		safetyChannel: make(chan bool),
+		autoExit:      autoExit,
+		sessionsDir:   sessionsDir,
+		sessionID:     sessionID,
+	}
 }
 func (m Model) Init() tea.Cmd {
 	return m.spinner.Tick
@@ -261,42 +261,42 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	return m, nil
 }
-		
-		func (m Model) View() string {
-		        if !m.ready {
-		                return "\n  Initializing..."
-		        }
-		
-		        header := m.styles.Title.Render(" Gemini Computer Use Agent ")
-		
-		        icon := m.spinner.View()
-		        if m.finished {
-		                icon = "✓"
-		        }
-		        status := fmt.Sprintf("\n  %s %s", icon, m.styles.Status.Render(m.status))
-		
-		        thinking := ""
-		        if m.thinking != "" {
-		                // Truncate to one line for the header
-		                txt := m.thinking
-		                if idx := strings.Index(txt, "\n"); idx != -1 {
-		                        txt = txt[:idx] + "..."
-		                }
-		                thinking = fmt.Sprintf("\n  %s", m.styles.Thinking.MaxWidth(m.width-4).Render(txt))
-		        }
-		
-		        action := ""
-		        if m.action != "" {
-		                action = fmt.Sprintf("\n  %s", m.styles.Action.MaxWidth(m.width-4).Render(m.action))
-		        }
-		
-		        safety := ""
-		        if m.safetyPrompt != "" {
-		                safety = m.styles.Safety.Render(fmt.Sprintf("SAFETY ALERT: %s\nProceed? (y/n)", m.safetyPrompt))
-		                safety = "\n\n" + safety
-		        }
-			        help := m.styles.Info.Render(fmt.Sprintf("\n  q: quit | j: json | l: logs | h: hist | s: %s", m.sessionID))
-				mainView := fmt.Sprintf("%s%s%s%s\n\n%s%s%s",
+
+func (m Model) View() string {
+	if !m.ready {
+		return "\n  Initializing..."
+	}
+
+	header := m.styles.Title.Render(" Gemini Computer Use Agent ")
+
+	icon := m.spinner.View()
+	if m.finished {
+		icon = "✓"
+	}
+	status := fmt.Sprintf("\n  %s %s", icon, m.styles.Status.Render(m.status))
+
+	thinking := ""
+	if m.thinking != "" {
+		// Truncate to one line for the header
+		txt := m.thinking
+		if idx := strings.Index(txt, "\n"); idx != -1 {
+			txt = txt[:idx] + "..."
+		}
+		thinking = fmt.Sprintf("\n  %s", m.styles.Thinking.MaxWidth(m.width-4).Render(txt))
+	}
+
+	action := ""
+	if m.action != "" {
+		action = fmt.Sprintf("\n  %s", m.styles.Action.MaxWidth(m.width-4).Render(m.action))
+	}
+
+	safety := ""
+	if m.safetyPrompt != "" {
+		safety = m.styles.Safety.Render(fmt.Sprintf("SAFETY ALERT: %s\nProceed? (y/n)", m.safetyPrompt))
+		safety = "\n\n" + safety
+	}
+	help := m.styles.Info.Render(fmt.Sprintf("\n  q: quit | j: json | l: logs | h: hist | s: %s", m.sessionID))
+	mainView := fmt.Sprintf("%s%s%s%s\n\n%s%s%s",
 		header, status, thinking, action,
 		m.viewport.View(),
 		safety,
@@ -304,73 +304,59 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	if m.showHistory {
 		histHeader := m.styles.Title.Render(" Conversation History (Request) ")
-		                histFooter := m.styles.Info.Render("\n  h/esc: back | arrows: scroll")
-				wrapped := lipgloss.NewStyle().Width(m.width - 6).Render(m.lastJSON)
+		histFooter := m.styles.Info.Render("\n  h/esc: back | arrows: scroll")
+		wrapped := lipgloss.NewStyle().Width(m.width - 6).Render(m.lastJSON)
 		m.jsonViewport.SetContent(wrapped)
 
-		                content := fmt.Sprintf("%s\n\n%s%s", histHeader, m.jsonViewport.View(), histFooter)
+		content := fmt.Sprintf("%s\n\n%s%s", histHeader, m.jsonViewport.View(), histFooter)
 
-		                return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
 
-		                        lipgloss.NewStyle().Width(m.width-2).Height(m.height-4).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(m.theme.BorderView)).Padding(1).Render(content))
+			lipgloss.NewStyle().Width(m.width-2).Height(m.height-4).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(m.theme.BorderView)).Padding(1).Render(content))
 
-		        }
+	}
 
-		
+	if m.showJSON {
 
-		        if m.showJSON {
+		jsonHeader := m.styles.Title.Render(" Raw Model JSON (Response) ")
 
-		                jsonHeader := m.styles.Title.Render(" Raw Model JSON (Response) ")
+		jsonFooter := m.styles.Info.Render("\n  j/esc: back | arrows: scroll")
 
-		                jsonFooter := m.styles.Info.Render("\n  j/esc: back | arrows: scroll")
+		wrapped := lipgloss.NewStyle().Width(m.width - 6).Render(m.lastJSON)
 
-		
+		m.jsonViewport.SetContent(wrapped)
 
-		                wrapped := lipgloss.NewStyle().Width(m.width - 6).Render(m.lastJSON)
+		content := fmt.Sprintf("%s\n\n%s%s", jsonHeader, m.jsonViewport.View(), jsonFooter)
 
-		                m.jsonViewport.SetContent(wrapped)
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
 
-		
+			lipgloss.NewStyle().Width(m.width-2).Height(m.height-4).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(m.theme.BorderJSON)).Padding(1).Render(content))
 
-		                content := fmt.Sprintf("%s\n\n%s%s", jsonHeader, m.jsonViewport.View(), jsonFooter)
+	}
 
-		                return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
+	if m.showLogs {
 
-		                        lipgloss.NewStyle().Width(m.width-2).Height(m.height-4).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(m.theme.BorderJSON)).Padding(1).Render(content))
+		logHeader := m.styles.Title.Render(" Session Logs ")
 
-		        }
+		logFooter := m.styles.Info.Render("\n  l/esc: back | arrows: scroll")
 
-		
+		// Load log file
 
-		        if m.showLogs {
+		if logData, err := os.ReadFile(filepath.Join(m.sessionsDir, m.sessionID, "session.log")); err == nil {
 
-		                logHeader := m.styles.Title.Render(" Session Logs ")
+			wrapped := lipgloss.NewStyle().Width(m.width - 6).Render(string(logData))
 
-		                logFooter := m.styles.Info.Render("\n  l/esc: back | arrows: scroll")
+			m.logViewport.SetContent(wrapped)
 
-		
+		}
 
-		                // Load log file
+		content := fmt.Sprintf("%s\n\n%s%s", logHeader, m.logViewport.View(), logFooter)
 
-		                if logData, err := os.ReadFile(filepath.Join(m.sessionsDir, m.sessionID, "session.log")); err == nil {
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
 
-		                        wrapped := lipgloss.NewStyle().Width(m.width - 6).Render(string(logData))
+			lipgloss.NewStyle().Width(m.width-2).Height(m.height-4).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(m.theme.BorderLog)).Padding(1).Render(content))
 
-		                        m.logViewport.SetContent(wrapped)
-
-		                }
-
-		
-
-		                content := fmt.Sprintf("%s\n\n%s%s", logHeader, m.logViewport.View(), logFooter)
-
-		                return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
-
-		                        lipgloss.NewStyle().Width(m.width-2).Height(m.height-4).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(m.theme.BorderLog)).Padding(1).Render(content))
-
-		        }
-
-		
+	}
 
 	return mainView
 }

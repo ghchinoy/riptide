@@ -41,7 +41,7 @@ const (
 type Event struct {
 	Type      EventType
 	Message   string
-	Data      interface{} // Flexible payload (e.g. error, struct, byte slice)
+	Data      any // Flexible payload (e.g. error, struct, byte slice)
 	Timestamp int64
 }
 

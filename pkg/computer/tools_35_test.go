@@ -119,7 +119,7 @@ func TestScrollMagnitude(t *testing.T) {
 
 	call := &genai.FunctionCall{
 		Name: "scroll",
-		Args: map[string]interface{}{
+		Args: map[string]any{
 			"direction": "down",
 			"magnitude": 400.0,
 		},
@@ -129,7 +129,7 @@ func TestScrollMagnitude(t *testing.T) {
 		t.Fatalf("scroll with magnitude: %v", err)
 	}
 	if res["output"] != "scrolled" {
-		t.Errorf("expected output='scrolled', got %v", res["output"])
+		t.Errorf("Execute(%q)[\"output\"] = %v, want %q", call.Name, res["output"], "scrolled")
 	}
 }
 
@@ -170,7 +170,7 @@ func TestGemini35Tools_Integration(t *testing.T) {
 	run(t, "triple_click", func(ctx context.Context) {
 		_, err := Execute(ctx, &genai.FunctionCall{
 			Name: "triple_click",
-			Args: map[string]interface{}{"x": btnX, "y": btnY},
+			Args: map[string]any{"x": btnX, "y": btnY},
 		}, 1280, 1024)
 		if err != nil {
 			t.Errorf("triple_click: %v", err)
@@ -180,7 +180,7 @@ func TestGemini35Tools_Integration(t *testing.T) {
 	run(t, "move", func(ctx context.Context) {
 		_, err := Execute(ctx, &genai.FunctionCall{
 			Name: "move",
-			Args: map[string]interface{}{"x": btnX, "y": btnY},
+			Args: map[string]any{"x": btnX, "y": btnY},
 		}, 1280, 1024)
 		if err != nil {
 			t.Errorf("move: %v", err)
@@ -190,7 +190,7 @@ func TestGemini35Tools_Integration(t *testing.T) {
 	run(t, "mouse_down_up", func(ctx context.Context) {
 		_, err := Execute(ctx, &genai.FunctionCall{
 			Name: "mouse_down",
-			Args: map[string]interface{}{"x": btnX, "y": btnY},
+			Args: map[string]any{"x": btnX, "y": btnY},
 		}, 1280, 1024)
 		if err != nil {
 			t.Errorf("mouse_down: %v", err)
@@ -198,7 +198,7 @@ func TestGemini35Tools_Integration(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		_, err = Execute(ctx, &genai.FunctionCall{
 			Name: "mouse_up",
-			Args: map[string]interface{}{"x": btnX, "y": btnY},
+			Args: map[string]any{"x": btnX, "y": btnY},
 		}, 1280, 1024)
 		if err != nil {
 			t.Errorf("mouse_up: %v", err)
@@ -209,14 +209,14 @@ func TestGemini35Tools_Integration(t *testing.T) {
 		// Focus the input first, then send hotkey
 		_, _ = Execute(ctx, &genai.FunctionCall{
 			Name: "click",
-			Args: map[string]interface{}{
+			Args: map[string]any{
 				"x": (100.0 / 1280.0) * 1000.0,
 				"y": (160.0 / 1024.0) * 1000.0,
 			},
 		}, 1280, 1024)
 		_, err := Execute(ctx, &genai.FunctionCall{
 			Name: "hotkey",
-			Args: map[string]interface{}{"keys": "ctrl+a"},
+			Args: map[string]any{"keys": "ctrl+a"},
 		}, 1280, 1024)
 		if err != nil {
 			t.Errorf("hotkey: %v", err)
@@ -226,7 +226,7 @@ func TestGemini35Tools_Integration(t *testing.T) {
 	run(t, "take_screenshot", func(ctx context.Context) {
 		res, err := Execute(ctx, &genai.FunctionCall{
 			Name: "take_screenshot",
-			Args: map[string]interface{}{},
+			Args: map[string]any{},
 		}, 1280, 1024)
 		if err != nil {
 			t.Errorf("take_screenshot: %v", err)
@@ -241,7 +241,7 @@ func TestGemini35Tools_Integration(t *testing.T) {
 		// Registry coverage is in TestAllGemini35NamesRegistered/go_forward.
 		res, err := Execute(ctx, &genai.FunctionCall{
 			Name: "go_forward",
-			Args: map[string]interface{}{},
+			Args: map[string]any{},
 		}, 1280, 1024)
 		if err != nil {
 			t.Errorf("go_forward: %v", err)
@@ -255,7 +255,7 @@ func TestGemini35Tools_Integration(t *testing.T) {
 		start := time.Now()
 		_, err := Execute(ctx, &genai.FunctionCall{
 			Name: "wait",
-			Args: map[string]interface{}{"seconds": 0.1},
+			Args: map[string]any{"seconds": 0.1},
 		}, 1280, 1024)
 		elapsed := time.Since(start)
 		if err != nil {
@@ -269,7 +269,7 @@ func TestGemini35Tools_Integration(t *testing.T) {
 	run(t, "scroll_with_magnitude", func(ctx context.Context) {
 		_, err := Execute(ctx, &genai.FunctionCall{
 			Name: "scroll",
-			Args: map[string]interface{}{
+			Args: map[string]any{
 				"direction": "down",
 				"magnitude": 500.0,
 			},

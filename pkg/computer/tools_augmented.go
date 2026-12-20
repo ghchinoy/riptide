@@ -23,7 +23,7 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-func handleGetAccessibilityTree(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleGetAccessibilityTree(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	log.Printf("Getting accessibility tree...")
 	var nodes []*accessibility.Node
 	err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
@@ -57,7 +57,7 @@ func simplifyAXTree(nodes []*accessibility.Node) []SimpleAXNode {
 		if len(role) >= 2 && role[0] == '"' && role[len(role)-1] == '"' {
 			role = role[1 : len(role)-1]
 		}
-		
+
 		// Only include nodes that are likely interactive or provide content
 		if role == "StaticText" || role == "generic" || role == "LineBreak" {
 			continue

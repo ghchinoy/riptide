@@ -205,7 +205,7 @@ func getSession(w http.ResponseWriter, r *http.Request) {
 	var turns []Turn
 	var currentTurn *Turn
 	var sessionLogs []string
-	var sessionRaw []map[string]interface{}
+	var sessionRaw []map[string]any
 
 	scanner := bufio.NewScanner(file)
 	turnRe := regexp.MustCompile(`\[status\] Turn (\d+)/`)
@@ -233,23 +233,23 @@ func getSession(w http.ResponseWriter, r *http.Request) {
 			title := strings.TrimSpace(m[1])
 			contentStr := strings.TrimSuffix(m[2], " <nil>")
 
-			var parsedData interface{}
+			var parsedData any
 			if err := json.Unmarshal([]byte(contentStr), &parsedData); err == nil {
 				// It's valid JSON
-				sessionRaw = append(sessionRaw, map[string]interface{}{
+				sessionRaw = append(sessionRaw, map[string]any{
 					"title": title,
 					"data":  parsedData,
 				})
 			} else {
 				// Fallback to raw string
-				sessionRaw = append(sessionRaw, map[string]interface{}{
+				sessionRaw = append(sessionRaw, map[string]any{
 					"title": title,
 					"data":  contentStr,
 				})
 			}
 		} else if m := regexp.MustCompile(`\[raw\] (.+)`).FindStringSubmatch(line); len(m) > 1 {
 			// Fallback for older logs without JSON
-			sessionRaw = append(sessionRaw, map[string]interface{}{
+			sessionRaw = append(sessionRaw, map[string]any{
 				"title": "Raw Event",
 				"data":  strings.TrimSuffix(m[1], " <nil>"),
 			})
@@ -285,8 +285,8 @@ func getSession(w http.ResponseWriter, r *http.Request) {
 	// Let's add them to the JSON output by creating a custom response object just for this endpoint.
 	resp := struct {
 		Session
-		Logs []string                 `json:"logs"`
-		Raw  []map[string]interface{} `json:"raw"`
+		Logs []string         `json:"logs"`
+		Raw  []map[string]any `json:"raw"`
 	}{
 		Session: session,
 		Logs:    sessionLogs,

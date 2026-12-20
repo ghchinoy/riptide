@@ -47,7 +47,7 @@ live WebSocket events when an agent session is running alongside it
 		useJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
 
 		if useJSON || os.Getenv("RIPTIDE_NO_TUI") != "" {
-			info := map[string]interface{}{
+			info := map[string]any{
 				"status":   "starting",
 				"address":  addr,
 				"sessions": viper.GetString("sessions.dir"),

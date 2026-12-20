@@ -92,7 +92,7 @@ func init() {
 // Priority order: CLI flag > env var > config file > default.
 func initViper() {
 	// Env var bindings — these take priority over the config file.
-	viper.SetEnvPrefix("")                    // no prefix; use exact env var names
+	viper.SetEnvPrefix("")                                    // no prefix; use exact env var names
 	viper.BindEnv("google.project", "GOOGLE_CLOUD_PROJECT")   //nolint:errcheck
 	viper.BindEnv("google.location", "GOOGLE_CLOUD_LOCATION") //nolint:errcheck
 

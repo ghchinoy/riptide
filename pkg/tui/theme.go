@@ -18,19 +18,19 @@ import "github.com/charmbracelet/lipgloss"
 
 // Theme defines the color palette for the TUI.
 type Theme struct {
-	Primary          string
-	Secondary        string
-	Thinking         string
-	Action           string
-	Info             string
-	Error            string
-	Success          string
-	Warning          string
-	Background       string
-	Foreground       string
-	BorderView       string
-	BorderJSON       string
-	BorderLog        string
+	Primary    string
+	Secondary  string
+	Thinking   string
+	Action     string
+	Info       string
+	Error      string
+	Success    string
+	Warning    string
+	Background string
+	Foreground string
+	BorderView string
+	BorderJSON string
+	BorderLog  string
 }
 
 // Styles contains the lipgloss styles derived from a Theme.

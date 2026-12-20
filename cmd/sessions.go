@@ -177,10 +177,10 @@ func jsonMode(cmd *cobra.Command) bool {
 
 // sessionRecord is the data model for a parsed session.
 type sessionRecord struct {
-	ID        string      `json:"id"`
-	Timestamp time.Time   `json:"timestamp"`
-	Prompt    string      `json:"prompt"`
-	Status    string      `json:"status"`
+	ID        string       `json:"id"`
+	Timestamp time.Time    `json:"timestamp"`
+	Prompt    string       `json:"prompt"`
+	Status    string       `json:"status"`
 	Turns     []turnRecord `json:"turns,omitempty"`
 }
 

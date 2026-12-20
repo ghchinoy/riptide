@@ -30,28 +30,28 @@ import (
 type Outcome string
 
 const (
-	OutcomeGoalAchieved  Outcome = "goal_achieved"
-	OutcomeMaxTurns      Outcome = "max_turns"
-	OutcomeInjection     Outcome = "prompt_injection"
-	OutcomeSafety        Outcome = "safety_denied"
-	OutcomeError         Outcome = "error"
-	OutcomeUnknown       Outcome = "unknown"
+	OutcomeGoalAchieved Outcome = "goal_achieved"
+	OutcomeMaxTurns     Outcome = "max_turns"
+	OutcomeInjection    Outcome = "prompt_injection"
+	OutcomeSafety       Outcome = "safety_denied"
+	OutcomeError        Outcome = "error"
+	OutcomeUnknown      Outcome = "unknown"
 )
 
 // SessionResult is the parsed, structured summary of a single Riptide session.
 type SessionResult struct {
-	SessionID      string        `json:"session_id"`
-	Prompt         string        `json:"prompt"`
-	Outcome        Outcome       `json:"outcome"`
-	Turns          int           `json:"turns"`
-	Hallucinations int           `json:"hallucinations"`
-	Actions        []string      `json:"actions"`
-	FinalURL       string        `json:"final_url"`
-	Duration       time.Duration `json:"duration_ms"`
-	InjectionFired bool          `json:"injection_fired"`
-	SafetyFired    bool          `json:"safety_fired"`
-	SafetyDecisions int          `json:"safety_decisions"`
-	ErrorMessage   string        `json:"error_message,omitempty"`
+	SessionID       string        `json:"session_id"`
+	Prompt          string        `json:"prompt"`
+	Outcome         Outcome       `json:"outcome"`
+	Turns           int           `json:"turns"`
+	Hallucinations  int           `json:"hallucinations"`
+	Actions         []string      `json:"actions"`
+	FinalURL        string        `json:"final_url"`
+	Duration        time.Duration `json:"duration_ms"`
+	InjectionFired  bool          `json:"injection_fired"`
+	SafetyFired     bool          `json:"safety_fired"`
+	SafetyDecisions int           `json:"safety_decisions"`
+	ErrorMessage    string        `json:"error_message,omitempty"`
 
 	// Token usage aggregated across all turns. Populated from the
 	// "[log] Tokens:" events emitted by computer.go each turn.
@@ -66,10 +66,10 @@ type SessionResult struct {
 	// ModelSeconds is the sum of "Model response received in Xs" durations.
 	// HarnessSeconds is WallSeconds − ModelSeconds (overhead: screenshots, waits, AXTree).
 	// TurnWallSeconds contains the per-turn wall time derived from inter-turn timestamps.
-	WallSeconds      float64   `json:"wall_seconds"`
-	ModelSeconds     float64   `json:"model_seconds"`
-	HarnessSeconds   float64   `json:"harness_seconds"`
-	TurnWallSeconds  []float64 `json:"turn_wall_seconds,omitempty"`
+	WallSeconds     float64   `json:"wall_seconds"`
+	ModelSeconds    float64   `json:"model_seconds"`
+	HarnessSeconds  float64   `json:"harness_seconds"`
+	TurnWallSeconds []float64 `json:"turn_wall_seconds,omitempty"`
 }
 
 // Complete reports whether the session reached a definitive terminal state.
@@ -105,10 +105,10 @@ func ParseSessionLog(path string) (*SessionResult, error) {
 	const tsLayout = "2006/01/02 15:04:05"
 
 	var (
-		firstTS   time.Time
-		lastTS    time.Time
-		turnTS    time.Time // timestamp of current turn-start
-		inTurn    bool
+		firstTS time.Time
+		lastTS  time.Time
+		turnTS  time.Time // timestamp of current turn-start
+		inTurn  bool
 	)
 
 	scanner := bufio.NewScanner(f)

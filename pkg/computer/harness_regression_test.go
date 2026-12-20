@@ -36,12 +36,12 @@ import (
 // hallucination interceptor in computer.Run() to fire.
 func TestHallucination_UnknownToolIsRejected(t *testing.T) {
 	phantoms := []string{
-		"scroll_down",       // old alias (now mapped, but not directly registered)
-		"open_new_tab",      // invented
-		"take_a_photo",      // invented
-		"search_google",     // invented
-		"fill_form",         // invented
-		"extract_data",      // invented
+		"scroll_down",            // old alias (now mapped, but not directly registered)
+		"open_new_tab",           // invented
+		"take_a_photo",           // invented
+		"search_google",          // invented
+		"fill_form",              // invented
+		"extract_data",           // invented
 		"click_button_with_text", // invented
 	}
 	for _, name := range phantoms {
@@ -208,7 +208,7 @@ func makeFRScreenshotContent() *genai.Content {
 		Parts: []*genai.Part{{
 			FunctionResponse: &genai.FunctionResponse{
 				Name:     "navigate",
-				Response: map[string]interface{}{"url": "https://example.com"},
+				Response: map[string]any{"url": "https://example.com"},
 				Parts: []*genai.FunctionResponsePart{{
 					InlineData: &genai.FunctionResponseBlob{
 						MIMEType: "image/png", Data: []byte("fakepng"),
@@ -294,7 +294,7 @@ func TestPruning_NoEmptyHusksAfterPruning(t *testing.T) {
 	}
 	// Exactly maxScreenshots screenshots should remain.
 	if got := countScreenshots(history); got != 2 {
-		t.Errorf("expected 2 screenshots after pruning, got %d", got)
+		t.Errorf("countScreenshots(history) after pruneOldScreenshots(history, 2) = %d, want 2", got)
 	}
 }
 
@@ -352,7 +352,7 @@ func TestPruning_TextOnlyHistoryUnaffected(t *testing.T) {
 	}
 	got := countScreenshots(history)
 	if got != 1 {
-		t.Errorf("expected 1 screenshot after pruning, got %d", got)
+		t.Errorf("countScreenshots(history) after pruneOldScreenshots(history, 1) = %d, want 1", got)
 	}
 }
 

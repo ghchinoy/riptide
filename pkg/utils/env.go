@@ -15,7 +15,6 @@
 package utils
 
 import (
-
 	"bufio"
 
 	"os"
@@ -23,12 +22,7 @@ import (
 	"path/filepath"
 
 	"strings"
-
 )
-
-
-
-
 
 // LoadConfig attempts to load environment variables from multiple locations:
 
@@ -43,8 +37,6 @@ func LoadConfig() {
 	// 1. Local .env
 
 	_ = LoadEnv(".env")
-
-
 
 	// 2. XDG Config
 
@@ -62,8 +54,6 @@ func LoadConfig() {
 
 	}
 
-
-
 	if configDir != "" {
 
 		xdgEnv := filepath.Join(configDir, "riptide", ".env")
@@ -74,10 +64,7 @@ func LoadConfig() {
 
 }
 
-
-
 // LoadEnv loads environment variables from a .env file if it exists.
-
 
 // It does not overwrite existing environment variables.
 func LoadEnv(path string) error {

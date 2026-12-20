@@ -242,10 +242,10 @@ func TestPruneOldScreenshots_KeepsMaxScreenshots(t *testing.T) {
 	}
 
 	history := []*genai.Content{
-		makeContent(true),  // turn 1 - should be pruned
-		makeContent(true),  // turn 2 - should be pruned
-		makeContent(true),  // turn 3 - kept
-		makeContent(true),  // turn 4 - kept (most recent 2)
+		makeContent(true), // turn 1 - should be pruned
+		makeContent(true), // turn 2 - should be pruned
+		makeContent(true), // turn 3 - kept
+		makeContent(true), // turn 4 - kept (most recent 2)
 	}
 
 	pruneOldScreenshots(history, 2)

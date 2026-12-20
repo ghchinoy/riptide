@@ -16,7 +16,7 @@ package main
 
 import (
 	"log"
-	
+
 	"github.com/ghchinoy/riptide/pkg/viewer"
 )
 

@@ -309,14 +309,14 @@ func init() {
 }
 
 // flattenMap flattens a nested map to dot-separated keys.
-func flattenMap(m map[string]interface{}, prefix string) map[string]interface{} {
-	out := make(map[string]interface{})
+func flattenMap(m map[string]any, prefix string) map[string]any {
+	out := make(map[string]any)
 	for k, v := range m {
 		full := k
 		if prefix != "" {
 			full = prefix + "." + k
 		}
-		if sub, ok := v.(map[string]interface{}); ok {
+		if sub, ok := v.(map[string]any); ok {
 			for kk, vv := range flattenMap(sub, full) {
 				out[kk] = vv
 			}
@@ -328,7 +328,7 @@ func flattenMap(m map[string]interface{}, prefix string) map[string]interface{} 
 }
 
 // sortedKeys returns a sorted key slice from a map.
-func sortedKeys(m map[string]interface{}) []string {
+func sortedKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)

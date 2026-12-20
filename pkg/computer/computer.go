@@ -133,7 +133,7 @@ func (w *thrashWindow) record(actionName, url string) {
 	w.recordAction(actionName, url, nil, "")
 }
 
-func (w *thrashWindow) recordAction(actionName, url string, args map[string]interface{}, domState string) {
+func (w *thrashWindow) recordAction(actionName, url string, args map[string]any, domState string) {
 	key := actionName
 	if args != nil {
 		if k := resolveKeyArg(args); k != "" {
@@ -211,7 +211,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	}
 
 	// Helper to emit events
-	emit := func(t EventType, msg string, data interface{}) {
+	emit := func(t EventType, msg string, data any) {
 		// Always log to session log file as well
 		if t == EventRaw && data != nil {
 			if b, err := json.Marshal(data); err == nil {
@@ -488,7 +488,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 		emit(EventStatus, fmt.Sprintf("Turn %d/%d: Sending request...", i+1, maxTurns), nil)
 
 		// Emit history (request) for TUI
-		emit(EventRaw, "History Request", map[string]interface{}{"type": "request", "history": history})
+		emit(EventRaw, "History Request", map[string]any{"type": "request", "history": history})
 
 		startTime := time.Now()
 		// Add a per-call timeout
@@ -530,7 +530,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 		// When EnablePromptInjectionDetection fires, the model stops with a
 		// safety-related FinishReason instead of executing injected instructions.
 		if isPromptInjectionResponse(cand) {
-			emit(EventPromptInjection, fmt.Sprintf("Prompt injection detected (FinishReason: %s). Terminating session to protect against malicious page content.", cand.FinishReason), map[string]interface{}{
+			emit(EventPromptInjection, fmt.Sprintf("Prompt injection detected (FinishReason: %s). Terminating session to protect against malicious page content.", cand.FinishReason), map[string]any{
 				"finish_reason": string(cand.FinishReason),
 			})
 			return nil
@@ -580,7 +580,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 					history = history[:len(history)-1]
 
 					// Append a correction message directly to history
-					correctionMsg := fmt.Sprintf("System Error: You attempted to use an invalid tool '%s'. Please only use tools explicitly provided in your configuration. Do not hallucinate tools like 'go_back', 'scroll_down', etc. Use the provided tools (e.g. 'computer' action='scroll_document' or 'navigate').", actionName)
+					correctionMsg := fmt.Sprintf("System Error: You attempted to use an invalid tool %q. Please only use tools explicitly provided in your configuration. Do not hallucinate tools like 'go_back', 'scroll_down', etc. Use the provided tools (e.g. 'computer' action='scroll_document' or 'navigate').", actionName)
 					history = append(history, &genai.Content{
 						Role: "user",
 						Parts: []*genai.Part{
@@ -607,7 +607,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				// decisions from the model's safety system MUST involve a human.
 				// Auto-approval when no SafetyHandler is registered is a TOS
 				// violation — the correct behaviour is to terminate the session.
-				if safety, ok := part.FunctionCall.Args["safety_decision"].(map[string]interface{}); ok {
+				if safety, ok := part.FunctionCall.Args["safety_decision"].(map[string]any); ok {
 					explanation, _ := safety["explanation"].(string)
 					emit(EventSafety, "Safety Decision Required", explanation)
 
@@ -667,7 +667,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 				if err != nil {
 					if toolResp.FunctionResponse.Response == nil {
-						toolResp.FunctionResponse.Response = make(map[string]interface{})
+						toolResp.FunctionResponse.Response = make(map[string]any)
 					}
 					toolResp.FunctionResponse.Response["error"] = err.Error()
 				}
@@ -690,7 +690,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				}
 				thrash.recordAction(actionName, currentURL, part.FunctionCall.Args, postDom)
 				if thrash.repeating(3) {
-					emit(EventLoop, fmt.Sprintf("Loop detected: '%s' at %s repeated 3 times. Injecting correction.", actionName, currentURL), nil)
+					emit(EventLoop, fmt.Sprintf("Loop detected: %q at %s repeated 3 times. Injecting correction.", actionName, currentURL), nil)
 					history = append(history, &genai.Content{
 						Role: "user",
 						Parts: []*genai.Part{{
@@ -831,7 +831,7 @@ func actionWaitDuration(ac actionClass) time.Duration {
 	}
 }
 
-func capturePostActionScreenshot(ctx context.Context, i int, ac actionClass, outputDir string, emit func(EventType, string, interface{}), debugScreenshots bool) ([]byte, error) {
+func capturePostActionScreenshot(ctx context.Context, i int, ac actionClass, outputDir string, emit func(EventType, string, any), debugScreenshots bool) ([]byte, error) {
 	var newBuf []byte
 	screenshotStart := time.Now()
 
@@ -875,7 +875,7 @@ func capturePostActionScreenshot(ctx context.Context, i int, ac actionClass, out
 	return newBuf, err
 }
 
-func captureInitialScreenshot(ctx context.Context, outputDir string, emit func(EventType, string, interface{})) ([]byte, error) {
+func captureInitialScreenshot(ctx context.Context, outputDir string, emit func(EventType, string, any)) ([]byte, error) {
 	log.Println("Taking initial screenshot...")
 
 	var buf []byte

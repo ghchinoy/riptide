@@ -29,7 +29,7 @@ import (
 
 func TestExecute_Denormalize(t *testing.T) {
 	tests := []struct {
-		val      interface{}
+		val      any
 		max      int
 		expected float64
 	}{
@@ -52,7 +52,7 @@ func TestExecute_GetCoords(t *testing.T) {
 	width, height := 1000, 1000
 
 	t.Run("coordinate_array", func(t *testing.T) {
-		args := map[string]interface{}{"coordinate": []interface{}{500.0, 500.0}}
+		args := map[string]any{"coordinate": []any{500.0, 500.0}}
 		x, y, err := getCoords(args, width, height)
 		if err != nil || x != 500 || y != 500 {
 			t.Errorf("getCoords failed: %v, %v, %v", x, y, err)
@@ -60,7 +60,7 @@ func TestExecute_GetCoords(t *testing.T) {
 	})
 
 	t.Run("x_y_fields", func(t *testing.T) {
-		args := map[string]interface{}{"x": 250.0, "y": 750.0}
+		args := map[string]any{"x": 250.0, "y": 750.0}
 		x, y, err := getCoords(args, width, height)
 		if err != nil || x != 250 || y != 750 {
 			t.Errorf("getCoords failed: %v, %v, %v", x, y, err)
@@ -117,7 +117,7 @@ func TestExecutor_Integration(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := chromedp.NewContext(allocCtx)
 			defer cancel()
-			
+
 			// Initial navigation for every test to be sure
 			if err := chromedp.Run(ctx, chromedp.Navigate(ts.URL), chromedp.WaitReady("body")); err != nil {
 				t.Fatalf("Failed to navigate: %v", err)
@@ -132,13 +132,13 @@ func TestExecutor_Integration(t *testing.T) {
 		ny := (25.0 / 1024.0) * 1000.0
 		call := &genai.FunctionCall{
 			Name: "mouse_click",
-			Args: map[string]interface{}{"x": nx, "y": ny},
+			Args: map[string]any{"x": nx, "y": ny},
 		}
 		_, err := Execute(ctx, call, 1280, 1024)
 		if err != nil {
 			t.Fatalf("Click failed: %v", err)
 		}
-		
+
 		time.Sleep(200 * time.Millisecond)
 		mu.Lock()
 		defer mu.Unlock()
@@ -153,7 +153,7 @@ func TestExecutor_Integration(t *testing.T) {
 		ny := (110.0 / 1024.0) * 1000.0
 		call := &genai.FunctionCall{
 			Name: "type",
-			Args: map[string]interface{}{
+			Args: map[string]any{
 				"x":    nx,
 				"y":    ny,
 				"text": "Riptide",
@@ -181,7 +181,7 @@ func TestExecutor_Integration(t *testing.T) {
 		// Click to focus
 		_, _ = Execute(ctx, &genai.FunctionCall{
 			Name: "mouse_click",
-			Args: map[string]interface{}{"x": nx, "y": ny},
+			Args: map[string]any{"x": nx, "y": ny},
 		}, 1280, 1024)
 
 		time.Sleep(100 * time.Millisecond)
@@ -189,7 +189,7 @@ func TestExecutor_Integration(t *testing.T) {
 		// Send keys
 		_, err := Execute(ctx, &genai.FunctionCall{
 			Name: "key",
-			Args: map[string]interface{}{"text": "Hello"},
+			Args: map[string]any{"text": "Hello"},
 		}, 1280, 1024)
 		if err != nil {
 			t.Fatalf("Key failed: %v", err)
@@ -210,7 +210,7 @@ func TestExecutor_Integration(t *testing.T) {
 		ny := (225.0 / 1024.0) * 1000.0
 		call := &genai.FunctionCall{
 			Name: "hover",
-			Args: map[string]interface{}{"x": nx, "y": ny},
+			Args: map[string]any{"x": nx, "y": ny},
 		}
 		_, err := Execute(ctx, call, 1280, 1024)
 		if err != nil {
@@ -229,7 +229,7 @@ func TestExecutor_Integration(t *testing.T) {
 		ny := (325.0 / 1024.0) * 1000.0
 		call := &genai.FunctionCall{
 			Name: "right_click",
-			Args: map[string]interface{}{"x": nx, "y": ny},
+			Args: map[string]any{"x": nx, "y": ny},
 		}
 		_, err := Execute(ctx, call, 1280, 1024)
 		if err != nil {
@@ -248,7 +248,7 @@ func TestExecutor_Integration(t *testing.T) {
 		ny := (425.0 / 1024.0) * 1000.0
 		call := &genai.FunctionCall{
 			Name: "middle_click",
-			Args: map[string]interface{}{"x": nx, "y": ny},
+			Args: map[string]any{"x": nx, "y": ny},
 		}
 		_, err := Execute(ctx, call, 1280, 1024)
 		if err != nil {
@@ -267,7 +267,7 @@ func TestExecutor_Integration(t *testing.T) {
 		ny := (525.0 / 1024.0) * 1000.0
 		call := &genai.FunctionCall{
 			Name: "double_click",
-			Args: map[string]interface{}{"x": nx, "y": ny},
+			Args: map[string]any{"x": nx, "y": ny},
 		}
 		_, err := Execute(ctx, call, 1280, 1024)
 		if err != nil {
@@ -286,7 +286,7 @@ func TestExecutor_Integration(t *testing.T) {
 		ny := (625.0 / 1024.0) * 1000.0
 		call := &genai.FunctionCall{
 			Name: "mouse_move",
-			Args: map[string]interface{}{"x": nx, "y": ny},
+			Args: map[string]any{"x": nx, "y": ny},
 		}
 		_, err := Execute(ctx, call, 1280, 1024)
 		if err != nil {
@@ -306,7 +306,7 @@ func TestExecutor_Integration(t *testing.T) {
 		ny := (512.0 / 1024.0) * 1000.0 // 500 scaled
 		_, _ = Execute(ctx, &genai.FunctionCall{
 			Name: "mouse_move",
-			Args: map[string]interface{}{"x": nx, "y": ny},
+			Args: map[string]any{"x": nx, "y": ny},
 		}, 1280, 1024)
 
 		time.Sleep(100 * time.Millisecond)
@@ -314,7 +314,7 @@ func TestExecutor_Integration(t *testing.T) {
 		// Now query the cursor position
 		call := &genai.FunctionCall{
 			Name: "cursor_position",
-			Args: map[string]interface{}{},
+			Args: map[string]any{},
 		}
 		res, err := Execute(ctx, call, 1280, 1024)
 		if err != nil {
@@ -325,7 +325,7 @@ func TestExecutor_Integration(t *testing.T) {
 		if !ok {
 			t.Fatalf("Expected []int output, got %T: %v", res["output"], res["output"])
 		}
-		
+
 		if len(out) != 2 {
 			t.Fatalf("Expected 2 coordinates, got %d", len(out))
 		}
@@ -344,14 +344,14 @@ func TestExecutor_Integration(t *testing.T) {
 		ny := (25.0 / 1024.0) * 1000.0
 		call := &genai.FunctionCall{
 			Name: "get_computed_style",
-			Args: map[string]interface{}{"x": nx, "y": ny},
+			Args: map[string]any{"x": nx, "y": ny},
 		}
 		res, err := Execute(ctx, call, 1280, 1024)
 		if err != nil {
 			t.Fatalf("GetComputedStyle failed: %v", err)
 		}
-		
-		out, ok := res["output"].(map[string]interface{})
+
+		out, ok := res["output"].(map[string]any)
 		if !ok {
 			t.Fatalf("Expected map output, got %T", res["output"])
 		}
@@ -363,13 +363,13 @@ func TestExecutor_Integration(t *testing.T) {
 	runTest(t, "GetPageLayout", func(ctx context.Context) {
 		call := &genai.FunctionCall{
 			Name: "get_page_layout",
-			Args: map[string]interface{}{},
+			Args: map[string]any{},
 		}
 		res, err := Execute(ctx, call, 1280, 1024)
 		if err != nil {
 			t.Fatalf("GetPageLayout failed: %v", err)
 		}
-		out, ok := res["output"].([]interface{})
+		out, ok := res["output"].([]any)
 		if !ok || len(out) == 0 {
 			t.Fatalf("Expected slice output with elements, got %T", res["output"])
 		}
@@ -378,7 +378,7 @@ func TestExecutor_Integration(t *testing.T) {
 	runTest(t, "Search", func(ctx context.Context) {
 		call := &genai.FunctionCall{
 			Name: "search",
-			Args: map[string]interface{}{"url": ts.URL}, // Since search maps to navigate, it needs a URL argument now
+			Args: map[string]any{"url": ts.URL}, // Since search maps to navigate, it needs a URL argument now
 		}
 		_, err := Execute(ctx, call, 1280, 1024)
 		if err != nil {
@@ -399,7 +399,7 @@ func TestStatusReporting(t *testing.T) {
 
 	call := &genai.FunctionCall{
 		Name: "navigate",
-		Args: map[string]interface{}{"url": ts.URL},
+		Args: map[string]any{"url": ts.URL},
 	}
 	res, err := Execute(ctx, call, 1280, 1024)
 	if err != nil {

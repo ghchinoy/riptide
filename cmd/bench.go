@@ -200,7 +200,7 @@ func runBench(cmd *cobra.Command, _ []string) error {
 
 		logFile, err := os.OpenFile(
 			filepath.Join(sessionPath, "session.log"),
-			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666,
+			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644,
 		)
 		if err == nil {
 			log.SetOutput(io.MultiWriter(os.Stdout, logFile))
@@ -311,12 +311,12 @@ func generateBenchmarkReport(prompt string, maxTurns int, runResults []Benchmark
 
 	sb.WriteString("\n## Model Averages\n\n")
 	type modelStats struct {
-		runs        int
-		wallSec     float64
-		modelSec    float64
-		thoughtTok  int
-		totalTok    int
-		turns       int
+		runs       int
+		wallSec    float64
+		modelSec   float64
+		thoughtTok int
+		totalTok   int
+		turns      int
 	}
 	statsByModel := make(map[string]*modelStats)
 

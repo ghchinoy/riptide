@@ -221,7 +221,7 @@ func runSession(cmd *cobra.Command, _ []string) error {
 
 	logFile, err := os.OpenFile(
 		filepath.Join(sessionPath, "session.log"),
-		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666,
+		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to open session log: %w", err)

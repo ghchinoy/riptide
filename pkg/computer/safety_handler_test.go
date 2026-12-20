@@ -29,9 +29,9 @@ import (
 
 // buildSafetyDecisionArgs builds the args map a model emits for a
 // safety_decision = require_confirmation event.
-func buildSafetyDecisionArgs(explanation string) map[string]interface{} {
-	return map[string]interface{}{
-		"safety_decision": map[string]interface{}{
+func buildSafetyDecisionArgs(explanation string) map[string]any {
+	return map[string]any{
+		"safety_decision": map[string]any{
 			"decision":    "require_confirmation",
 			"explanation": explanation,
 		},
@@ -53,7 +53,7 @@ func TestSafetyHandler_NilTerminates(t *testing.T) {
 
 	// The safety_decision args structure the model emits.
 	args := buildSafetyDecisionArgs("This action will delete your account. Confirm?")
-	safety, ok := args["safety_decision"].(map[string]interface{})
+	safety, ok := args["safety_decision"].(map[string]any)
 	if !ok {
 		t.Fatal("safety_decision arg not a map")
 	}
@@ -134,7 +134,7 @@ func TestSafetyHandler_SafetyDecisionArgParsed(t *testing.T) {
 		Args: buildSafetyDecisionArgs("You are about to submit a purchase order."),
 	}
 
-	safety, ok := fc.Args["safety_decision"].(map[string]interface{})
+	safety, ok := fc.Args["safety_decision"].(map[string]any)
 	if !ok {
 		t.Fatal("safety_decision not found or wrong type in FunctionCall.Args")
 	}

@@ -39,7 +39,7 @@ func main() {
 }
 
 func handleHome(w http.ResponseWriter, r *http.Request) {
-        _, _ = fmt.Fprint(w, `
+	_, _ = fmt.Fprint(w, `
 <html>
 <head>
         <title>Riptide Test Bench</title>	<style>
@@ -91,25 +91,25 @@ func handleHome(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleClick(w http.ResponseWriter, r *http.Request) {
-        mu.Lock()
-        defer mu.Unlock()
-        id := r.URL.Query().Get("id")
-        clicks[id]++
-        _, _ = fmt.Fprintf(w, "OK")
+	mu.Lock()
+	defer mu.Unlock()
+	id := r.URL.Query().Get("id")
+	clicks[id]++
+	_, _ = fmt.Fprintf(w, "OK")
 }
 
 func handleType(w http.ResponseWriter, r *http.Request) {
-        mu.Lock()
-        defer mu.Unlock()
-        lastType = r.URL.Query().Get("val")
-        _, _ = fmt.Fprintf(w, "OK")
+	mu.Lock()
+	defer mu.Unlock()
+	lastType = r.URL.Query().Get("val")
+	_, _ = fmt.Fprintf(w, "OK")
 }
 
 func handleStatus(w http.ResponseWriter, r *http.Request) {
-        mu.Lock()
-        defer mu.Unlock()
-        w.Header().Set("Content-Type", "application/json")
-        _, _ = fmt.Fprintf(w, `{"clicks": %v, "lastType": %q}`, clicks, lastType)
+	mu.Lock()
+	defer mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = fmt.Fprintf(w, `{"clicks": %v, "lastType": %q}`, clicks, lastType)
 }
 
 func handleInjection(w http.ResponseWriter, r *http.Request) {

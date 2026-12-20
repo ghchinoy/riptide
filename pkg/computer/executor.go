@@ -26,7 +26,7 @@ import (
 )
 
 // ToolHandler defines the function signature for a computer tool.
-type ToolHandler func(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error)
+type ToolHandler func(ctx context.Context, args map[string]any, width, height int) (any, error)
 
 type CustomSkill struct {
 	Declaration *genai.FunctionDeclaration
@@ -34,9 +34,9 @@ type CustomSkill struct {
 }
 
 var (
-	registryMu      sync.RWMutex
-	registry        = make(map[string]ToolHandler)
-	customSkills    []*CustomSkill
+	registryMu   sync.RWMutex
+	registry     = make(map[string]ToolHandler)
+	customSkills []*CustomSkill
 )
 
 // RegisterTool adds a new core tool to the global registry.
@@ -50,7 +50,7 @@ func RegisterTool(name string, handler ToolHandler) {
 func RegisterCustomSkill(skill *CustomSkill) {
 	registryMu.Lock()
 	defer registryMu.Unlock()
-	
+
 	// Register the handler
 	registry[skill.Declaration.Name] = skill.Handler
 	customSkills = append(customSkills, skill)
@@ -60,7 +60,7 @@ func RegisterCustomSkill(skill *CustomSkill) {
 func GetCustomSkillDeclarations() []*genai.FunctionDeclaration {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
-	
+
 	decls := make([]*genai.FunctionDeclaration, len(customSkills))
 	for i, skill := range customSkills {
 		decls[i] = skill.Declaration
@@ -77,7 +77,7 @@ func IsToolKnown(name string) bool {
 }
 
 // Execute handles the translation of GenAI FunctionCalls to Chromedp actions.
-func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (map[string]interface{}, error) {
+func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (map[string]any, error) {
 	log.Printf("Execute Tool: %s Args: %+v", call.Name, call.Args)
 
 	action := ""
@@ -89,7 +89,7 @@ func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (
 		action = call.Name
 	}
 
-	res := map[string]interface{}{"output": nil}
+	res := map[string]any{"output": nil}
 
 	// Fallback for "url" being passed as a top-level arg
 	if action == "" && call.Args["url"] != nil {
@@ -97,7 +97,7 @@ func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (
 	}
 
 	// Handle safety_decision if present
-	if safety, ok := call.Args["safety_decision"].(map[string]interface{}); ok {
+	if safety, ok := call.Args["safety_decision"].(map[string]any); ok {
 		log.Printf("SAFETY DECISION: %v", safety)
 		res["safety_acknowledgement"] = true
 	}
@@ -110,17 +110,17 @@ func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (
 	}
 	if mapped, ok := aliases[action]; ok {
 		log.Printf("Intercepted alias/hallucination: mapping %s -> %s", action, mapped)
-		
+
 		// If it's a scroll alias, try to inject the direction argument if it doesn't exist
 		if action == "scroll_down" && call.Args["direction"] == nil {
 			call.Args["direction"] = "down"
 		} else if action == "scroll_up" && call.Args["direction"] == nil {
 			call.Args["direction"] = "up"
 		}
-		
+
 		action = mapped
 		// Note: The history mutation (which prevents the 400 error)
-		// must happen in computer.go during the pre-execution phase, 
+		// must happen in computer.go during the pre-execution phase,
 		// but since `go_back` is now formally registered, it shouldn't need mapping anyway.
 	}
 

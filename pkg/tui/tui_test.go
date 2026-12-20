@@ -83,7 +83,7 @@ func TestModelUpdate(t *testing.T) {
 	if len(m.logs) != prevLogsLen+1 {
 		t.Errorf("Expected logs to increase by 1, got %d vs %d", len(m.logs), prevLogsLen)
 	}
-	
+
 	retModel, _ = m.Update(eventMsg{Type: computer.EventThinking, Message: "Thinking more"})
 	m = retModel.(Model)
 	if len(m.logs) != prevLogsLen+2 {

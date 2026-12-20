@@ -38,12 +38,12 @@ func TestSimplifyAXTree(t *testing.T) {
 
 	res := simplifyAXTree(nodes)
 	if len(res) != 1 {
-		t.Fatalf("expected 1 node, got %d", len(res))
+		t.Fatalf("len(simplifyAXTree(nodes)) = %d, want 1", len(res))
 	}
 	if res[0].Name != "Click Me" {
-		t.Errorf("expected name 'Click Me', got %s", res[0].Name)
+		t.Errorf("simplifyAXTree(nodes)[0].Name = %q, want %q", res[0].Name, "Click Me")
 	}
 	if res[0].State["focusable"] != "true" {
-		t.Errorf("expected focusable state 'true', got %s", res[0].State["focusable"])
+		t.Errorf("simplifyAXTree(nodes)[0].State[\"focusable\"] = %q, want %q", res[0].State["focusable"], "true")
 	}
 }

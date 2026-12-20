@@ -23,6 +23,7 @@ node_modules/
 .genkit/
 
 .gemini/
+.serena/
 .env
 
 # Dolt database files (added by bd init)

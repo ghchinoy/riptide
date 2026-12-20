@@ -24,7 +24,7 @@ func TestLoadEnv(t *testing.T) {
 	// Create a temp directory for tests
 	tempDir := t.TempDir()
 	envPath := filepath.Join(tempDir, ".env")
-	
+
 	envContent := `
 # This is a comment
 KEY1=value1
@@ -85,7 +85,7 @@ EMPTY=
 func TestLoadConfig(t *testing.T) {
 	// Setup mock directories
 	tempDir := t.TempDir()
-	
+
 	// Create XDG_CONFIG_HOME
 	xdgDir := filepath.Join(tempDir, "config")
 	os.MkdirAll(filepath.Join(xdgDir, "riptide"), 0755)
@@ -101,7 +101,7 @@ func TestLoadConfig(t *testing.T) {
 
 	os.Unsetenv("LOCAL_KEY")
 	os.Unsetenv("XDG_KEY")
-	
+
 	origXDG := os.Getenv("XDG_CONFIG_HOME")
 	defer os.Setenv("XDG_CONFIG_HOME", origXDG)
 	os.Setenv("XDG_CONFIG_HOME", xdgDir)

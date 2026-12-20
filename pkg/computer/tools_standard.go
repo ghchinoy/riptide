@@ -89,7 +89,7 @@ func init() {
 	// ── Screenshot (3.5 new explicit tool) ─────────────────────────────────────
 	// The harness captures a screenshot after every action automatically;
 	// this no-op handler lets the model call take_screenshot without crashing.
-	RegisterTool("take_screenshot", func(_ context.Context, _ map[string]interface{}, _, _ int) (interface{}, error) {
+	RegisterTool("take_screenshot", func(_ context.Context, _ map[string]any, _, _ int) (any, error) {
 		log.Printf("take_screenshot: screenshot will be captured by the harness after this turn")
 		return "screenshot_captured_by_harness", nil
 	})
@@ -105,17 +105,17 @@ func init() {
 	RegisterTool("navigate", handleNavigateWrapper)
 	RegisterTool("search", handleSearch)
 
-	RegisterTool("open_web_browser", func(_ context.Context, _ map[string]interface{}, _, _ int) (interface{}, error) {
+	RegisterTool("open_web_browser", func(_ context.Context, _ map[string]any, _, _ int) (any, error) {
 		return "browser_opened", nil
 	})
 
-	RegisterTool("go_back", func(ctx context.Context, _ map[string]interface{}, _, _ int) (interface{}, error) {
+	RegisterTool("go_back", func(ctx context.Context, _ map[string]any, _, _ int) (any, error) {
 		log.Printf("Executing go_back")
 		err := chromedp.Run(ctx, chromedp.NavigateBack())
 		return "navigated_back", err
 	})
 
-	RegisterTool("go_forward", func(ctx context.Context, _ map[string]interface{}, _, _ int) (interface{}, error) { // 3.5 new
+	RegisterTool("go_forward", func(ctx context.Context, _ map[string]any, _, _ int) (any, error) { // 3.5 new
 		log.Printf("Executing go_forward")
 		// NavigateForward can hang if there is no forward history; use JS instead
 		// so it is non-blocking — the browser simply stays on the current page.
@@ -124,24 +124,24 @@ func init() {
 	})
 }
 
-func handleNavigateWrapper(ctx context.Context, args map[string]interface{}, w, h int) (interface{}, error) {
+func handleNavigateWrapper(ctx context.Context, args map[string]any, w, h int) (any, error) {
 	return handleNavigate(ctx, args)
 }
 
-func handleNavigate(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+func handleNavigate(ctx context.Context, args map[string]any) (any, error) {
 	url, _ := args["url"].(string)
 	log.Printf("Navigating to: %s", url)
 	err := chromedp.Run(ctx, chromedp.Navigate(url))
 	return "navigated", err
 }
 
-func handleSearch(ctx context.Context, args map[string]interface{}, w, h int) (interface{}, error) {
+func handleSearch(ctx context.Context, args map[string]any, w, h int) (any, error) {
 	// Handle hallucinated 'search' tool by navigating to google
-	searchArgs := map[string]interface{}{"url": "https://www.google.com"}
+	searchArgs := map[string]any{"url": "https://www.google.com"}
 	return handleNavigate(ctx, searchArgs)
 }
 
-func denormalize(val interface{}, max int) float64 {
+func denormalize(val any, max int) float64 {
 	var v float64
 	switch t := val.(type) {
 	case float64:
@@ -154,8 +154,8 @@ func denormalize(val interface{}, max int) float64 {
 	return v / 1000.0 * float64(max)
 }
 
-func getCoords(args map[string]interface{}, width, height int) (float64, float64, error) {
-	if c, ok := args["coordinate"].([]interface{}); ok && len(c) >= 2 {
+func getCoords(args map[string]any, width, height int) (float64, float64, error) {
+	if c, ok := args["coordinate"].([]any); ok && len(c) >= 2 {
 		x := denormalize(c[0], width)
 		y := denormalize(c[1], height)
 		return x, y, nil
@@ -168,7 +168,7 @@ func getCoords(args map[string]interface{}, width, height int) (float64, float64
 	return 0, 0, fmt.Errorf("no coordinates found")
 }
 
-func handleRightClick(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleRightClick(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x, y, err := getCoords(args, width, height)
 	if err != nil {
 		return nil, err
@@ -180,7 +180,7 @@ func handleRightClick(ctx context.Context, args map[string]interface{}, width, h
 	return "right_clicked", err
 }
 
-func handleMiddleClick(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleMiddleClick(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x, y, err := getCoords(args, width, height)
 	if err != nil {
 		return nil, err
@@ -192,7 +192,7 @@ func handleMiddleClick(ctx context.Context, args map[string]interface{}, width, 
 	return "middle_clicked", err
 }
 
-func handleDoubleClick(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleDoubleClick(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x, y, err := getCoords(args, width, height)
 	if err != nil {
 		return nil, err
@@ -205,7 +205,7 @@ func handleDoubleClick(ctx context.Context, args map[string]interface{}, width, 
 }
 
 // handleTripleClick is a Gemini 3.5 Flash new action (select-all equivalent on text fields).
-func handleTripleClick(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleTripleClick(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x, y, err := getCoords(args, width, height)
 	if err != nil {
 		return nil, err
@@ -218,7 +218,7 @@ func handleTripleClick(ctx context.Context, args map[string]interface{}, width, 
 }
 
 // handleMouseDown presses the mouse button without releasing it (3.5 new — used for drag start).
-func handleMouseDown(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleMouseDown(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x, y, err := getCoords(args, width, height)
 	if err != nil {
 		return nil, err
@@ -233,7 +233,7 @@ func handleMouseDown(ctx context.Context, args map[string]interface{}, width, he
 }
 
 // handleMouseUp releases the mouse button (3.5 new — used for drag end).
-func handleMouseUp(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleMouseUp(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x, y, err := getCoords(args, width, height)
 	if err != nil {
 		return nil, err
@@ -355,7 +355,7 @@ func dispatchFullKeyEvent(ctx context.Context, rawKey string, eventType input.Ke
 }
 
 // handleKeyDown presses and holds a key (3.5 new).
-func handleKeyDown(ctx context.Context, args map[string]interface{}, _, _ int) (interface{}, error) {
+func handleKeyDown(ctx context.Context, args map[string]any, _, _ int) (any, error) {
 	rawKey := resolveKeyArg(args)
 	log.Printf("Key down: %s", rawKey)
 	err := dispatchFullKeyEvent(ctx, rawKey, input.KeyDown)
@@ -363,7 +363,7 @@ func handleKeyDown(ctx context.Context, args map[string]interface{}, _, _ int) (
 }
 
 // handleKeyUp releases a held key (3.5 new).
-func handleKeyUp(ctx context.Context, args map[string]interface{}, _, _ int) (interface{}, error) {
+func handleKeyUp(ctx context.Context, args map[string]any, _, _ int) (any, error) {
 	rawKey := resolveKeyArg(args)
 	log.Printf("Key up: %s", rawKey)
 	err := dispatchFullKeyEvent(ctx, rawKey, input.KeyUp)
@@ -371,7 +371,7 @@ func handleKeyUp(ctx context.Context, args map[string]interface{}, _, _ int) (in
 }
 
 // resolveKeyArg extracts the key string from action args, supporting all arg name variants.
-func resolveKeyArg(args map[string]interface{}) string {
+func resolveKeyArg(args map[string]any) string {
 	for _, field := range []string{"key", "text", "value", "keys"} {
 		if v, ok := args[field].(string); ok && v != "" {
 			return v
@@ -380,12 +380,12 @@ func resolveKeyArg(args map[string]interface{}) string {
 	return ""
 }
 
-func handleMouseMove(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleMouseMove(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	// mouse_move is functionally identical to hover in our implementation
 	return handleHover(ctx, args, width, height)
 }
 
-func handleCursorPosition(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleCursorPosition(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	// CDP doesn't have a reliable way to query absolute mouse position on demand without
 	// injecting tracking into the DOM ahead of time.
 	// Since we are the only thing moving the mouse via tools, we track the last dispatched coordinate.
@@ -401,7 +401,7 @@ var (
 	lastMouseY float64
 )
 
-func handleMouseClick(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleMouseClick(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x, y, err := getCoords(args, width, height)
 	if err != nil {
 		return nil, err
@@ -473,7 +473,7 @@ func handleMouseClick(ctx context.Context, args map[string]interface{}, width, h
 	return "clicked", err
 }
 
-func handleType(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleType(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	if args["x"] != nil && args["y"] != nil {
 		if _, err := handleMouseClick(ctx, args, width, height); err != nil {
 			return nil, err
@@ -508,7 +508,7 @@ func handleType(ctx context.Context, args map[string]interface{}, width, height 
 	return "typed", err
 }
 
-func handleKey(ctx context.Context, args map[string]interface{}, _, _ int) (interface{}, error) {
+func handleKey(ctx context.Context, args map[string]any, _, _ int) (any, error) {
 	rawKey := resolveKeyArg(args)
 	log.Printf("Pressing Key: %s", rawKey)
 	if err := dispatchFullKeyEvent(ctx, rawKey, input.KeyDown); err != nil {
@@ -518,7 +518,7 @@ func handleKey(ctx context.Context, args map[string]interface{}, _, _ int) (inte
 	return "pressed", err
 }
 
-func handleScroll(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleScroll(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	dx := 0.0
 	dy := 0.0
 
@@ -573,7 +573,7 @@ func handleScroll(ctx context.Context, args map[string]interface{}, width, heigh
 	return "scrolled", err
 }
 
-func handleWait(ctx context.Context, args map[string]interface{}, _, _ int) (interface{}, error) {
+func handleWait(ctx context.Context, args map[string]any, _, _ int) (any, error) {
 	seconds := 2.0
 	if s, ok := args["seconds"].(float64); ok {
 		seconds = s
@@ -587,7 +587,7 @@ func handleWait(ctx context.Context, args map[string]interface{}, _, _ int) (int
 	return "waited", err
 }
 
-func handleDragAndDrop(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleDragAndDrop(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x1, y1, err := getCoords(args, width, height)
 	if err != nil {
 		return nil, err
@@ -637,7 +637,7 @@ func handleDragAndDrop(ctx context.Context, args map[string]interface{}, width, 
 	return "dragged", err
 }
 
-func handleHover(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleHover(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x, y, err := getCoords(args, width, height)
 	if err != nil {
 		return nil, err
@@ -651,13 +651,13 @@ func handleHover(ctx context.Context, args map[string]interface{}, width, height
 	return "hovered", err
 }
 
-func handleGetComputedStyle(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleGetComputedStyle(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	x, y, err := getCoords(args, width, height)
 	if err != nil {
 		return nil, err
 	}
 	log.Printf("Inspecting element at (%f, %f)", x, y)
-	var style map[string]interface{}
+	var style map[string]any
 	err = chromedp.Run(ctx, chromedp.Evaluate(fmt.Sprintf(`
 		(function(x, y) {
 			const el = document.elementFromPoint(x, y);
@@ -694,9 +694,9 @@ func handleGetComputedStyle(ctx context.Context, args map[string]interface{}, wi
 	return style, err
 }
 
-func handleGetPageLayout(ctx context.Context, args map[string]interface{}, width, height int) (interface{}, error) {
+func handleGetPageLayout(ctx context.Context, args map[string]any, width, height int) (any, error) {
 	log.Printf("Scanning page for interactive elements...")
-	var elements []interface{}
+	var elements []any
 	err := chromedp.Run(ctx, chromedp.Evaluate(`
 		(function() {
 			const results = [];
