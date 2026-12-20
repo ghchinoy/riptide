@@ -28,11 +28,11 @@ builds:
     mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
-  - id: riptide
-    builds:
+  - ids:
       - riptide
     name_template: "riptide_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    format: tar.gz
+    formats:
+      - tar.gz
     # Windows would use zip, but we're not targeting it.
     files:
       - LICENSE
@@ -84,22 +84,21 @@ release:
   footer: |
     **Full Changelog:** https://github.com/ghchinoy/riptide/compare/{{ .PreviousTag }}...{{ .Tag }}
 
-brews:
+homebrew_casks:
   - name: riptide
+    binaries:
+      - riptide
+    skip_upload: '{{ if index .Env "HOMEBREW_TAP_GITHUB_TOKEN" }}false{{ else }}true{{ end }}'
     repository:
       owner: ghchinoy
       name: homebrew-tap
       branch: main
-      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-    directory: Formula
+      token: '{{ if index .Env "HOMEBREW_TAP_GITHUB_TOKEN" }}{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}{{ end }}'
+    directory: Casks
     homepage: "https://github.com/ghchinoy/riptide"
     description: "A Gemini agent harness for browser computer use"
     license: "Apache-2.0"
     commit_author:
       name: goreleaserbot
       email: bot@goreleaser.com
-    commit_msg_template: "Brew formula update for riptide version {{ .Tag }}"
-    install: |
-      bin.install "riptide"
-    test: |
-      system "#{bin}/riptide", "--version"
+    commit_msg_template: "Brew cask update for riptide version {{ .Tag }}"

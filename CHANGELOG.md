@@ -8,32 +8,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
+_Major harness release introducing Chrome 159+ WebMCP hybrid execution, Gemini Helium default model support, session-scoped secret injection with automatic log redaction, and the modernized Lustrous Lit Session Viewer._
+
 ### Added
 
-- `--attach <url>`, `--tab-id <id>`, and `--tab-url-match <substring>` flags on `riptide run` (and corresponding `browser.attach_url`, `browser.tab_id`, `browser.tab_url_match` config keys) enabling Riptide to attach to an existing Chrome browser instance via CDP (`chromedp.NewRemoteAllocator`) instead of spawning a new local browser.
-- New `riptide targets --cdp-url <url>` subcommand to discover open tabs and windows in an existing Chrome instance and list their Target IDs and URLs.
-- `--model` and `--thinking-budget` flags on `riptide run` to override the model and thinking budget for a single run, following the existing flag > env > config file > default resolution order.
-- `model.name` / `model.thinking_budget` config keys (settable via `~/.config/riptide/config.yaml` or `riptide config set`) are now actually wired into `computer.Run()` and used for the `GenerateContent` call. Previously these keys were written/displayed by `riptide config show`/`init` but silently ignored — the model was always the `ModelName` constant regardless of config.
-- Warning printed to stderr when `--model`/`model.name` is set to a known legacy computer-use model (e.g. `gemini-2.5-computer-use-preview-10-2025`, `gemini-3-flash-preview`, `gemini-3.1-pro-preview`) that requires a function-call dialect Riptide's harness does not implement. The run still proceeds.
-- **Gemini 3.5 Flash** replaces the old `gemini-2.5-computer-use-preview-10-2025` standalone preview model. Computer use is now a built-in native tool in the main Flash model; the reference implementation has moved to `gemini-3.5-flash` as default.
-- `SystemInstruction` field in `GenerateContentConfig` separates the agent persona and safety constraints from the user's task prompt, per Gemini 3.5 Flash best practices.
-- `ThinkingConfig` with an 8 192-token budget and `IncludeThoughts: true` enables internal chain-of-thought reasoning per turn. Thought tokens are surfaced in the TUI and session logs with a `[Thinking]` prefix.
-- `ComputerUse.Environment = EnvironmentBrowser` explicitly declares the operating context to the model (new field in genai SDK v1.62.0).
-- `ComputerUse.EnablePromptInjectionDetection = true` activates Gemini 3.5 Flash's adversarial training against indirect prompt injection from page content.
-- `isPromptInjectionResponse()` in the agent loop auto-terminates the session when the model signals a detected injection via `FinishReason` `SAFETY` or `PROHIBITED_CONTENT`.
-- `EventPromptInjection` event type emitted on automatic prompt injection termination.
-- 19 unit tests in `pkg/computer/gemini35_test.go` covering model name, system instruction content, thinking config, helper functions, ComputerUse tool configuration, event uniqueness, and screenshot pruning.
-- New hero image `docs/interaction_infographic_v3.webp` generated to reflect the Gemini 3.5 Flash Agent Harness architecture, including `SystemInstruction`, `ThinkingConfig`, and thinking tokens in the flow diagram.
+- **WebMCP-Aware Browser Agent Harness (`riptide-ubz`):**
+  - Automatic detection of Chrome 159+ `document.modelContext` (with `navigator.modelContext` fallback), `Permissions-Policy: tools=(self)`, and CDP `Page.getOriginTrials` (`WebMCP`) diagnostics.
+  - Tool discovery (`getTools()` with `waitForToolsUntil`, `outputSchema`, safety `annotations`, and `toolchange`/`toolactivated`/`toolcancel` tracking) and Chrome 159+ `executeTool(toolObj, argsObj)` dispatch with legacy Chrome 154 stringified-args fallback.
+  - Fail-closed pre-execution safety gate for `annotations.consequentialHint` tools (overridable with `--allow-consequential-webmcp`), indirect prompt-injection wrapping for `annotations.untrustedContentHint` outputs, and hidden-by-default `annotations.debugging` filtering (`--webmcp-include-debugging`).
+  - Hybrid observation loop auto-injecting WebMCP tool manifests alongside screenshots/AXTree, plus standalone `riptide webmcp` CLI inspection/execution and `riptide targets --webmcp` tab badges.
+  - Deterministic offline `/webmcp` and `/webmcp-legacy154` fixtures in `cmd/testserver` + `internal/testfixtures`, opt-in live Chrome 159+ test (`RIPTIDE_LIVE_WEBMCP=1`), and Scenario 5 documentation in `docs/test_scenarios.md`.
+- **Session Secrets & Automatic Log Redaction (`riptide-2vn.2`):**
+  - Repeatable `--secret NAME=VALUE`, `--secret-file NAME=/path`, and `--secret-env NAME=ENV_VAR` flags on `riptide run`.
+  - Last-millisecond `{{secret:NAME}}` executor-side substitution in `Execute` so raw credentials never enter Vertex AI prompts or model history, paired with a defense-in-depth `SecretRedactor` scrubbing stdout, TUI, WebSocket, `session.log`, URLs, and `[raw]` JSON payloads.
+- **Lustrous Lit Session Viewer & Component Tests (`riptide-qqw.11`, `riptide-4fi.8`, `riptide-qqw.12`):**
+  - Replaced `@material/web` with zero-CDN `@ghchinoy/lustrous-lit` (strict CSP, WCAG 2.1 AA, self-hosted Google Sans Flex/Code fonts, light/dark/system theme switcher, collapsible sidebar with search and `All / Live / WebMCP / Alerts` filters, native top-layer `<lustrous-photo-lightbox>`, and `<lustrous-side-panel>` Telemetry Inspector).
+  - Enriched `pkg/viewer` log parsing to surface model name, per-turn & session token usage, model latency, multi-action tool calls, full multi-line `[thinking]` blocks, WebMCP events, and safety/injection/loop alerts.
+  - Added Vitest 5 + Happy DOM frontend component test suite (`frontend/src/**/*.test.ts`) wired into GitHub Actions CI.
+- **Reusable Multi-Model Benchmark Framework (`suites/`, `riptide-kfz.5`):**
+  - Added `suites/runner` and `suites/kfz5-models` validating `gemini-helium`, `gemini-4-neon`, `gemini-4-carbon`, and `gemini-3.8-flash` (16/16 pass rate across all 4 models).
+- **Remote Browser Attachment & Thinking Controls:**
+  - `--attach <cdp-url>`, `--tab-id`, `--tab-url-match` flags and `riptide targets --cdp-url <url>` subcommand for attaching to running Chrome instances via CDP.
+  - `--model`, `--thinking-level`, and `--thinking-budget` flags (plus `model.name`, `model.thinking_level`, `model.thinking_budget` config keys) and automatic `ThinkingLevel` selection for current Gemini models.
+- **Harness Efficiency & Safety Foundations (`riptide-hyt`, `riptide-69z`):**
+  - Per-action settle timings, conditional AXTree capture, loop/thrash detection with synthetic recovery prompts, opt-in `--debug-screenshots`, expanded RULE 1/2 `SystemInstruction` categories, and `EnablePromptInjectionDetection` auto-termination (`EventPromptInjection`).
+- **CI/CD & Release Automation (`riptide-qqw.9`):**
+  - Added `.github/workflows/ci.yml`, `.github/workflows/release.yml`, and `.goreleaser.yml` for cross-platform `darwin`/`linux` (`amd64`/`arm64`) releases.
 
 ### Changed
 
-- `computer.Run()` now accepts a `computer.RunOptions` struct encapsulating all execution settings (`AttachURL`, `TabID`, `TabURLMatch`, `ModelName`, `ThinkingBudget`, `MaxTurns`, etc.), replacing the positional parameter list.
-- `computer.Run()` renames package-level constants to `DefaultModelName`/`DefaultThinkingBudget`, falling back to defaults when options are un-set.
-- **genai SDK** upgraded from v1.39.0 to v1.62.0, required for `ComputerUse.Environment`, `EnablePromptInjectionDetection`, and `Part.Thought` fields.
-- README reframed around the **agent harness** pattern — the software scaffolding around a foundation model that manages observation, context, control, action, state, and verification.
-- `docs/concepts.md` opens with a definition of agent harness (per Kim et al. / Guo et al. 2026) and maps Riptide's components to the six harness responsibilities.
-- All "Gemini 2.5 Computer Use" references in README and docs updated to "Gemini 3.5 Flash".
-- Prerequisite note updated: Gemini 3.5 Flash is generally available — no allowlist required.
+- **Default Model (`riptide-kfz.5`, `riptide-qqw.10`):** Migrated default model from deprecated `gemini-3.5-flash` to `gemini-helium`, refreshed README with evergreen Gemini naming and `docs/interaction_infographic_v4.webp`, and preserved `docs/blog/` as an archive.
+- **Browser Engine (`riptide-qqw.6`):** Migrated `chromedp` from `v0.16.0` to `v0.24.8` (`cdproto v0.162.4`) and dropped `github.com/gobwas/ws`.
+- **Toolchain & Dependencies:** Upgraded Go to `1.27.5`, `google.golang.org/genai` to `v1.69.0`, Vite to `8.4.4`, and TypeScript to `7.1.2`.
+- **`computer.Run()` API:** Consolidated positional execution parameters into `computer.RunOptions`.
+
+### Fixed
+
+- **Shadow DOM Typing:** Fixed `handleType` walking `shadowRoot.activeElement` (with native prototype value setter, composed `InputEvent`/`change` events, `clear_before_typing`, `press_enter`, and `chromedp.KeyEvent` fallback) so typing into Lit/Web Component inputs works reliably.
+- **Multi-Tool Vertex AI 400 Parity:** Batched all `FunctionResponse` parts from multi-call model turns into a single pure `Role: "user"` turn followed by a separate contextual-text turn (`buildTurnResponseContents`), preserving `FunctionCall.ID`.
+- **1280×1024 Viewport Coordinate Drift (`riptide-kfz.5`):** Enforced `chromedp.EmulateViewport(1280, 1024)` for managed browsers (and dynamic `window.innerWidth`/`innerHeight` for attached tabs), eliminating vertical click drift caused by Chrome window chrome.
+- **ThinkingConfig Compatibility:** Automatically mapped current Gemini models (`gemini-helium`, `gemini-4-*`, `gemini-3.8-*`) to `ThinkingLevel` instead of sending unsupported numeric `ThinkingBudget`.
+- **Session Viewer Log Truncation & Live Turns:** Raised `pkg/viewer` `bufio.Scanner` buffer to 10 MiB to prevent silent truncation on large raw history lines, and fixed live WebSocket rendering of in-flight turns.
+- **CLI Lifecycle Hardening (`riptide-qqw.8`):** Replaced `os.Exit` calls in subcommand handlers with clean error returns and context cancellation.
+
+### Security
+
+- **Zero Known CVEs:** Patched all Go and Node.js dependency vulnerabilities (`govulncheck`: 0 call-graph/package/module findings; `npm audit`: 0 vulnerabilities).
+- **Strict CSP Frontend:** Eliminated external CDN font/icon loads and inline `style="..."` attributes in the Session Viewer (`lustrous-reviewer`: 0 findings).
 
 ---
 
@@ -101,4 +124,5 @@ _The entries below predate structured versioning and use the original date/issue
 
 _See the [Unreleased] section above for the full Gemini 3.5 Flash upgrade landed on this date._
 
-[Unreleased]: https://github.com/ghchinoy/riptide/compare/7106090...HEAD
+[Unreleased]: https://github.com/ghchinoy/riptide/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ghchinoy/riptide/compare/v0.1.0...v0.2.0
