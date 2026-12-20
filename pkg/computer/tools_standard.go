@@ -504,7 +504,7 @@ func handleType(ctx context.Context, args map[string]any, width, height int) (an
 	clearBefore, _ := args["clear_before_typing"].(bool)
 	pressEnter, _ := args["press_enter"].(bool)
 
-	log.Printf("Typing: %s", text)
+	log.Printf("Typing: %s", secretStoreFromContext(ctx).RedactString(text))
 	status, err := chromedp.Run(ctx, chromedp.Evaluate[string](fmt.Sprintf(`
 		(function(txt, clearBefore) {
 			let el = document.activeElement;

@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -67,7 +68,10 @@ Credentials are loaded from (in priority order):
   riptide run --prompt "..." --serve
 
   # Override the model for this run only
-  riptide run --prompt "..." --model gemini-helium`,
+  riptide run --prompt "..." --model gemini-helium
+
+  # Inject a secret from a file without sending it to Vertex AI or logging it
+  riptide run --secret-file API_KEY=~/keys/api.txt --prompt "Enter {{secret:API_KEY}} and click Save"`,
 	RunE: runSession,
 }
 
@@ -98,6 +102,9 @@ func init() {
 	f.String("attach", "", "CDP endpoint of an already-running Chrome instance to attach to (e.g. http://localhost:9222)")
 	f.String("tab-id", "", "Target ID of a specific open tab to attach to (requires --attach)")
 	f.String("tab-url-match", "", "Substring match to pick an open tab by URL (requires --attach)")
+	f.StringArray("secret", nil, "Session secret as NAME=VALUE (reference in prompt as {{secret:NAME}}; repeatable)")
+	f.StringArray("secret-file", nil, "Load session secret from file as NAME=/path/to/file (reference as {{secret:NAME}}; repeatable)")
+	f.StringArray("secret-env", nil, "Load session secret from env var as NAME=ENV_VAR or ENV_VAR (reference as {{secret:NAME}}; repeatable)")
 
 	_ = runCmd.MarkFlagRequired("prompt")
 }
@@ -164,6 +171,14 @@ func runSession(cmd *cobra.Command, _ []string) error {
 	attachURL := resolveString("attach", "browser.attach_url")
 	tabID := resolveString("tab-id", "browser.tab_id")
 	tabURLMatch := resolveString("tab-url-match", "browser.tab_url_match")
+
+	secretSpecs, _ := flags.GetStringArray("secret")
+	secretFileSpecs, _ := flags.GetStringArray("secret-file")
+	secretEnvSpecs, _ := flags.GetStringArray("secret-env")
+	secretStore, err := loadSessionSecrets(secretSpecs, secretFileSpecs, secretEnvSpecs)
+	if err != nil {
+		return fmt.Errorf("invalid session secret configuration: %w", err)
+	}
 
 	if flags.Changed("thinking-budget") && flags.Changed("thinking-level") {
 		return fmt.Errorf("cannot specify both --thinking-budget and --thinking-level; choose one")
@@ -240,36 +255,114 @@ func runSession(cmd *cobra.Command, _ []string) error {
 	}
 	defer func() { _ = logFile.Close() }()
 
-	if useTUI {
-		log.SetOutput(logFile)
-	} else {
-		log.SetOutput(io.MultiWriter(os.Stdout, logFile))
+	var logOut io.Writer = logFile
+	if !useTUI {
+		logOut = io.MultiWriter(os.Stdout, logFile)
 	}
+	log.SetOutput(secretStore.RedactingWriter(logOut))
 
 	opts := computer.RunOptions{
-		MakeGif:          makeGif,
-		ShowBrowser:      showBrowser,
-		DebugScreenshots: debugScreenshots,
+		MakeGif:                  makeGif,
+		ShowBrowser:              showBrowser,
+		DebugScreenshots:         debugScreenshots,
 		UserAgent:                ua,
 		UseAXT:                   useAXT,
 		UseWebMCP:                useWebMCP,
 		AllowConsequentialWebMCP: allowConsequentialWebMCP,
 		WebMCPIncludeDebugging:   webMCPIncludeDebugging,
 		MaxTurns:                 maxTurns,
-		MaxScreenshots:   maxScreenshots,
-		Mode:             mode,
-		ModelName:        modelName,
-		ThinkingBudget:   thinkingBudget,
-		ThinkingLevel:    thinkingLevel,
-		AttachURL:        attachURL,
-		TabID:            tabID,
-		TabURLMatch:      tabURLMatch,
+		MaxScreenshots:           maxScreenshots,
+		Mode:                     mode,
+		ModelName:                modelName,
+		ThinkingBudget:           thinkingBudget,
+		ThinkingLevel:            thinkingLevel,
+		AttachURL:                attachURL,
+		TabID:                    tabID,
+		TabURLMatch:              tabURLMatch,
+		Secrets:                  secretStore,
 	}
 
 	if !useTUI {
 		return runHeadless(ctx, client, sessionsDir, sessionID, prompt, serve, opts)
 	}
 	return runTUI(ctx, client, sessionsDir, sessionID, prompt, quitOnExit, highContrast, serve, opts)
+}
+
+// loadSessionSecrets parses repeatable --secret, --secret-file, and --secret-env
+// flag values into a validated SecretStore.
+func loadSessionSecrets(rawSpecs, fileSpecs, envSpecs []string) (*computer.SecretStore, error) {
+	if len(rawSpecs) == 0 && len(fileSpecs) == 0 && len(envSpecs) == 0 {
+		return nil, nil
+	}
+
+	values := make(map[string]string, len(rawSpecs)+len(fileSpecs)+len(envSpecs))
+	addSecret := func(name, val string) error {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return fmt.Errorf("secret name cannot be empty")
+		}
+		if _, exists := values[name]; exists {
+			return fmt.Errorf("duplicate secret name %q", name)
+		}
+		values[name] = val
+		return nil
+	}
+
+	for _, spec := range rawSpecs {
+		name, val, ok := strings.Cut(spec, "=")
+		if !ok {
+			return nil, fmt.Errorf("--secret %q must be in NAME=VALUE format", spec)
+		}
+		if err := addSecret(name, val); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, spec := range fileSpecs {
+		name, rawPath, ok := strings.Cut(spec, "=")
+		if !ok || strings.TrimSpace(rawPath) == "" {
+			return nil, fmt.Errorf("--secret-file %q must be in NAME=/path/to/file format", spec)
+		}
+		path := expandHomePath(strings.TrimSpace(rawPath))
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read secret file for %q: %w", strings.TrimSpace(name), err)
+		}
+		val := strings.TrimRight(string(data), "\r\n")
+		if err := addSecret(name, val); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, spec := range envSpecs {
+		name, envVar, ok := strings.Cut(spec, "=")
+		if !ok {
+			name = spec
+			envVar = spec
+		}
+		envVar = strings.TrimSpace(envVar)
+		val, present := os.LookupEnv(envVar)
+		if !present || val == "" {
+			return nil, fmt.Errorf("environment variable %q for secret %q is not set or empty", envVar, strings.TrimSpace(name))
+		}
+		if err := addSecret(name, val); err != nil {
+			return nil, err
+		}
+	}
+
+	return computer.NewSecretStore(values)
+}
+
+func expandHomePath(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
 }
 
 // knownLegacyComputerUseModels lists model names that require the "legacy"

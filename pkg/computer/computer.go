@@ -127,9 +127,23 @@ RULE 2 — When an action falls into any RULE 1 category, you must pause executi
 
 // buildSystemInstruction returns the SystemInstruction Content for the model config.
 func buildSystemInstruction() *genai.Content {
+	return buildSystemInstructionWithSecrets(nil)
+}
+
+func buildSystemInstructionWithSecrets(secrets *SecretStore) *genai.Content {
+	text := systemInstructionText
+	if names := secrets.Names(); len(names) > 0 {
+		placeholders := make([]string, len(names))
+		for i, n := range names {
+			placeholders[i] = "{{secret:" + n + "}}"
+		}
+		text += "\n\nSESSION SECRETS:\n" +
+			"The user has configured session-scoped secret variables: " + strings.Join(placeholders, ", ") + ".\n" +
+			"When typing or passing one of these secrets to a tool (such as type, navigate, or webmcp_execute_tool), emit the exact placeholder token (e.g. {{secret:NAME}}). Riptide substitutes the real secret at execution time inside the browser and redacts it from logs. Never ask for or invent the raw secret value."
+	}
 	return &genai.Content{
 		Parts: []*genai.Part{
-			{Text: systemInstructionText},
+			{Text: text},
 		},
 	}
 }
@@ -254,6 +268,7 @@ type RunOptions struct {
 	AttachURL                string
 	TabID                    string
 	TabURLMatch              string
+	Secrets                  *SecretStore
 }
 
 func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prompt string, observer Observer, safetyHandler SafetyHandler, opts RunOptions) error {
@@ -275,27 +290,30 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 		maxScreenshots = 6
 	}
 
-	// Helper to emit events
+	// Helper to emit events (with defense-in-depth secret redaction).
 	emit := func(t EventType, msg string, data any) {
+		safeMsg := opts.Secrets.RedactString(msg)
+		safeData := opts.Secrets.RedactAny(data)
 		// Always log to session log file as well
-		if t == EventRaw && data != nil {
-			if b, err := json.Marshal(data); err == nil {
+		if t == EventRaw && safeData != nil {
+			if b, err := json.Marshal(safeData); err == nil {
 				s := string(b)
 				// Truncate base64 strings to prevent log bloat
 				re := regexp.MustCompile(`"data":\s*"[^"]{100,}"`)
 				s = re.ReplaceAllString(s, `"data": "<base64 truncated>"`)
-				log.Printf("[%s] %s %s", t, msg, s)
+				s = opts.Secrets.RedactString(s)
+				log.Printf("[%s] %s %s", t, safeMsg, s)
 			} else {
-				log.Printf("[%s] %s %+v", t, msg, data)
+				log.Printf("[%s] %s %+v", t, safeMsg, safeData)
 			}
 		} else {
-			log.Printf("[%s] %s %+v", t, msg, data)
+			log.Printf("[%s] %s %+v", t, safeMsg, safeData)
 		}
 		if observer != nil {
 			observer(Event{
 				Type:      t,
-				Message:   msg,
-				Data:      data,
+				Message:   safeMsg,
+				Data:      safeData,
 				Timestamp: time.Now().Unix(),
 			})
 		}
@@ -369,6 +387,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 		SafetyHandler:      safetyHandler,
 		Emit:               emit,
 	})
+	ctx = WithSecretStore(ctx, opts.Secrets)
 
 	// Ensure the target is initialized with the long-lived context and enforce
 	// an exact 1280x1024 CSS viewport for managed browsers. WindowSize alone
@@ -401,7 +420,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	// EnablePromptInjectionDetection activates Gemini 3.5 Flash's built-in
 	// adversarial training to detect and stop on indirect prompt injection.
 	config := &genai.GenerateContentConfig{
-		SystemInstruction: buildSystemInstruction(),
+		SystemInstruction: buildSystemInstructionWithSecrets(opts.Secrets),
 		Tools: []*genai.Tool{
 			{
 				ComputerUse: &genai.ComputerUse{
@@ -472,8 +491,9 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 	var history []*genai.Content
 
-	// Initial user message
-	fullPrompt := prompt
+	// Initial user message (scrub any raw registered secret values if accidentally pasted).
+	safePrompt := opts.Secrets.RedactString(prompt)
+	fullPrompt := safePrompt
 	if opts.Mode == "audit" {
 		fullPrompt += "\n\nAdditionally, perform a 'Visual Health' audit of the page. Identify contrast violations, elements overflowing containers, or inconsistent margins. Return your final report in a structured JSON format if possible."
 	}
@@ -487,7 +507,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 	// Capture initial screenshot
 	emit(EventStatus, "Starting Computer Use Session", nil)
-	emit(EventLog, fmt.Sprintf("Prompt: %s", prompt), nil)
+	emit(EventLog, fmt.Sprintf("Prompt: %s", safePrompt), nil)
 
 	buf, err := captureInitialScreenshot(ctx, outputDir, emit)
 	if err != nil {
@@ -745,7 +765,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				resultMap = make(map[string]any)
 			}
 			if execErr != nil {
-				resultMap["error"] = execErr.Error()
+				resultMap["error"] = opts.Secrets.RedactString(execErr.Error())
 			}
 			toolResp := &genai.Part{
 				FunctionResponse: &genai.FunctionResponse{

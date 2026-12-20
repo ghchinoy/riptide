@@ -78,7 +78,8 @@ func IsToolKnown(name string) bool {
 
 // Execute handles the translation of GenAI FunctionCalls to Chromedp actions.
 func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (map[string]any, error) {
-	log.Printf("Execute Tool: %s Args: %+v", call.Name, call.Args)
+	secrets := secretStoreFromContext(ctx)
+	log.Printf("Execute Tool: %s Args: %+v", call.Name, secrets.RedactAny(call.Args))
 
 	action := ""
 	if call.Name == "computer" {
@@ -98,7 +99,7 @@ func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (
 
 	// Handle safety_decision if present
 	if safety, ok := call.Args["safety_decision"].(map[string]any); ok {
-		log.Printf("SAFETY DECISION: %v", safety)
+		log.Printf("SAFETY DECISION: %v", secrets.RedactAny(safety))
 		res["safety_acknowledgement"] = true
 	}
 
@@ -132,6 +133,16 @@ func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (
 		return nil, fmt.Errorf("unknown action: %s", action)
 	}
 
+	// Resolve {{secret:NAME}} placeholders on a deep copy of call.Args right
+	// before execution so raw secrets never enter model history or logs.
+	execArgs, usedSecrets, resolveErr := secrets.ResolveArgs(call.Args)
+	if resolveErr != nil {
+		return res, secrets.RedactError(resolveErr)
+	}
+	if len(usedSecrets) > 0 {
+		log.Printf("Resolved session secret placeholder(s): %v", usedSecrets)
+	}
+
 	// Dynamic Timeout Selection (TODO: move timeouts into registry metadata?)
 	timeout := 20 * time.Second
 	switch action {
@@ -148,8 +159,8 @@ func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	msg, err := handler(execCtx, call.Args, width, height)
-	res["output"] = msg
+	msg, err := handler(execCtx, execArgs, width, height)
+	res["output"] = secrets.RedactAny(msg)
 
 	// Fetch actual URL
 	currentURL, urlErr := chromedp.Run(ctx, chromedp.Evaluate[string]("window.location.href"))
@@ -157,7 +168,7 @@ func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (
 		log.Printf("Failed to get current URL: %v", urlErr)
 		currentURL = "unknown"
 	}
-	res["url"] = currentURL
+	res["url"] = secrets.RedactString(currentURL)
 
-	return res, err
+	return res, secrets.RedactError(err)
 }
