@@ -37,3 +37,7 @@ sources/
 
 # OS-specific files
 .DS_Store
+
+# Beads / Dolt files (added by bd init)
+.beads/proxieddb/
+*.gate.lock*
