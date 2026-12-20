@@ -458,3 +458,29 @@ func containsFold(s, substr string) bool {
 	}
 	return false
 }
+
+func TestBuildTurnResponseContents_MultiFunctionCallParity(t *testing.T) {
+	respParts := []*genai.Part{
+		{FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "webmcp_list_tools", Response: map[string]any{"count": 17}}},
+		{FunctionResponse: &genai.FunctionResponse{ID: "c2", Name: "webmcp_execute_tool", Response: map[string]any{"result": "ok"}}},
+	}
+	extraParts := []*genai.Part{
+		{Text: "Accessibility Tree (Semantic View):\n[]"},
+	}
+
+	got := buildTurnResponseContents(respParts, extraParts)
+	if len(got) != 2 {
+		t.Fatalf("len(buildTurnResponseContents(2 responses, 1 extra)) = %d, want 2", len(got))
+	}
+	if got[0].Role != "user" || len(got[0].Parts) != 2 {
+		t.Errorf("buildTurnResponseContents(...)[0] = (Role=%q, Parts=%d), want (user, 2)", got[0].Role, len(got[0].Parts))
+	}
+	for idx, p := range got[0].Parts {
+		if p.FunctionResponse == nil {
+			t.Errorf("buildTurnResponseContents(...)[0].Parts[%d].FunctionResponse = nil, want non-nil", idx)
+		}
+	}
+	if got[1].Role != "user" || len(got[1].Parts) != 1 || got[1].Parts[0].Text == "" {
+		t.Errorf("buildTurnResponseContents(...)[1] = %+v, want Role=user with 1 text part", got[1])
+	}
+}

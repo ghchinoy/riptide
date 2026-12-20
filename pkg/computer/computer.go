@@ -575,9 +575,6 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 	// thrash tracks recent (action, url) pairs to detect stuck loops.
 	thrash := newThrashWindow(9) // 9-entry window to catch a 3-cycle repeat
-	// lastActionClass remembers the class of the most-recently-executed action
-	// so the AXTree fetch can be skipped right after navigation turns.
-	lastActionClass := actionClassPassive
 
 	for i := 0; i < maxTurns; i++ {
 		emit(EventStatus, fmt.Sprintf("Turn %d/%d: Sending request...", i+1, maxTurns), nil)
@@ -649,219 +646,192 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 			}
 		}
 
+		// Pre-pass: collect all FunctionCalls for this turn and reject the entire
+		// turn atomically if any call is an unknown hallucinated tool. Vertex AI
+		// requires a single user turn containing exactly one FunctionResponse per
+		// FunctionCall in the preceding model turn.
+		var turnCalls []*genai.FunctionCall
+		var hallucinatedName string
 		for _, part := range cand.Content.Parts {
-			if part.FunctionCall != nil {
-				hasToolCalls = true
-
-				// 1. Detect Hallucination before Execution
-				actionName := part.FunctionCall.Name
-				if actionName == "computer" {
-					if a, ok := part.FunctionCall.Args["action"].(string); ok {
-						actionName = a
-					}
-				}
-
-				if !IsToolKnown(actionName) {
-					emit(EventHallucination, fmt.Sprintf("Hallucinated Tool: %s", actionName), part.FunctionCall)
-					log.Printf("Intercepted hallucinated tool call: %s", actionName)
-
-					// We do not execute it. We must also drop the FunctionCall from the history
-					// so Vertex AI doesn't reject the next request with a 400.
-
-					// Instead of a FunctionResponse (which Vertex would validate and reject),
-					// we will inject a synthetic text prompt correcting the model.
-
-					// Pop the hallucinated cand.Content from history (which we just appended)
-					history = history[:len(history)-1]
-
-					// Append a correction message directly to history
-					correctionMsg := fmt.Sprintf("System Error: You attempted to use an invalid tool %q. Please only use tools explicitly provided in your configuration. Do not hallucinate tools like 'go_back', 'scroll_down', etc. Use the provided tools (e.g. 'computer' action='scroll_document' or 'navigate').", actionName)
-					history = append(history, &genai.Content{
-						Role: "user",
-						Parts: []*genai.Part{
-							{Text: correctionMsg},
-						},
-					})
-
-					emit(EventLog, "Injected synthetic correction prompt for hallucinated tool", nil)
-					// Break out of the parts loop so we don't try to process this hallucination further
-					// The main loop will continue to the next turn and send the correction.
-					continue
-				}
-
-				emit(EventAction, fmt.Sprintf("Tool Call: %s", part.FunctionCall.Name), part.FunctionCall.Args)
-
-				ac := classifyAction(actionName)
-				resultMap, err := Execute(ctx, part.FunctionCall, vpWidth, vpHeight)
-				if err != nil {
-					log.Printf("Execute error: %v", err)
-				}
-				if actionName == "webmcp_execute_tool" && resultMap != nil {
-					if outMap, ok := resultMap["output"].(map[string]any); ok {
-						if ro, _ := outMap["read_only"].(bool); ro {
-							ac = actionClassPassive
-						}
-					}
-				}
-
-				// Handle Safety Interaction if present.
-				// Per Gemini Computer Use Terms of Service, require_confirmation
-				// decisions from the model's safety system MUST involve a human.
-				// Auto-approval when no SafetyHandler is registered is a TOS
-				// violation — the correct behaviour is to terminate the session.
-				if safety, ok := part.FunctionCall.Args["safety_decision"].(map[string]any); ok {
-					explanation, _ := safety["explanation"].(string)
-					emit(EventSafety, "Safety Decision Required", explanation)
-
-					if safetyHandler == nil {
-						// No human-in-the-loop handler registered. Terminating is the
-						// only TOS-compliant action in headless / unattended mode.
-						emit(EventStatus, "No SafetyHandler registered — cannot auto-approve require_confirmation. Terminating.", nil)
-						return nil
-					}
-
-					if !safetyHandler(explanation) {
-						emit(EventStatus, "User denied safety request. Terminating.", nil)
-						return nil // Terminate loop
-					}
-					emit(EventStatus, "Safety request approved. Proceeding.", nil)
-				}
-
-				// Capture NEW screenshot for the next state.
-				// Pass the action class so the wait strategy can be tuned.
-				newBuf, err := capturePostActionScreenshot(ctx, i, ac, outputDir, emit, opts.DebugScreenshots)
-				if err != nil {
-					emit(EventError, "Failed to capture post-action screenshot", err)
-				}
-
-				// Debug DOM content
-				var postDom string
-				evalCtx, evalCancel := context.WithTimeout(ctx, 5*time.Second)
-				if dom, err := chromedp.Run(evalCtx, chromedp.Evaluate[string]("document.body ? document.body.innerText.substring(0, 500) : 'NO BODY'")); err == nil {
-					postDom = dom
-					emit(EventLog, fmt.Sprintf("Post-Action DOM Content: %q", postDom), nil)
-				}
-				evalCancel()
-
-				toolResp := &genai.Part{
-					FunctionResponse: &genai.FunctionResponse{
-						Name:     part.FunctionCall.Name,
-						Response: resultMap,
-					},
-				}
-				// Only attach the post-action screenshot if it's non-empty.
-				// An empty blob triggers a 400 from the Vertex API
-				// (parts[].data: required oneof field 'data' must have one
-				// initialized field). When empty, the text result still flows
-				// back so the model retains turn continuity.
-				if len(newBuf) > 0 {
-					toolResp.FunctionResponse.Parts = []*genai.FunctionResponsePart{
-						{
-							InlineData: &genai.FunctionResponseBlob{
-								MIMEType: "image/png",
-								Data:     newBuf,
-							},
-						},
-					}
-				} else {
-					emit(EventLog, "Post-action screenshot empty; sending text-only function response", nil)
-				}
-
-				if err != nil {
-					if toolResp.FunctionResponse.Response == nil {
-						toolResp.FunctionResponse.Response = make(map[string]any)
-					}
-					toolResp.FunctionResponse.Response["error"] = err.Error()
-				}
-
-				history = append(history, &genai.Content{
-					Role: "user",
-					Parts: []*genai.Part{
-						toolResp,
-					},
-				})
-
-				// --- hyt.5: Loop / thrash detection ---
-				// Record (action, url) and inject a correction if the same
-				// tuple has repeated 3 consecutive times.
-				var currentURL string
-				if resultMap != nil {
-					if u, ok := resultMap["url"].(string); ok {
-						currentURL = u
-					}
-				}
-				thrash.recordAction(actionName, currentURL, part.FunctionCall.Args, postDom)
-				if thrash.repeating(3) {
-					emit(EventLoop, fmt.Sprintf("Loop detected: %q at %s repeated 3 times. Injecting correction.", actionName, currentURL), nil)
-					history = append(history, &genai.Content{
-						Role: "user",
-						Parts: []*genai.Part{{
-							Text: "You appear to be repeating the same action without making progress. " +
-								"Stop, re-examine the current page state carefully, and try a different approach. " +
-								"If you cannot find the target element, use get_page_layout to scan all interactive elements.",
-						}},
-					})
-					thrash = newThrashWindow(9) // reset after injection
-				}
-				lastActionClass = ac
-
-				// --- hyt.4: Conditional AXTree ---
-				// Skip immediately after navigation turns: the page just changed and
-				// the model already has a fresh screenshot; a stale AXTree adds noise.
-				// On interaction turns (click/type/scroll) the AXTree reflects current
-				// form state and is most valuable.
-				if opts.UseAXT && lastActionClass != actionClassNavigation {
-					axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight)
-					if err == nil {
-						if b, err := json.Marshal(axTree); err == nil {
-							emit(EventLog, "AXTree captured for this interaction turn", nil)
-							history = append(history, &genai.Content{
-								Role: "user",
-								Parts: []*genai.Part{
-									{
-										Text: fmt.Sprintf("Accessibility Tree (Semantic View):\n%s", string(b)),
-									},
-								},
-							})
-						}
-					}
-				} else if opts.UseAXT {
-					emit(EventLog, "AXTree skipped (post-navigation turn — model has fresh screenshot)", nil)
-				}
-
-				// --- ubz.4: Automatic WebMCP manifest observation ---
-				// Probe after navigation turns or whenever the page's toolchange
-				// revision counter advances. Zero tokens are added on non-WebMCP pages.
-				if opts.UseWebMCP {
-					shouldProbe := ac == actionClassNavigation || (currentURL != "" && currentURL != lastWebMCPURL)
-					if !shouldProbe {
-						if rev, _, stateErr := WebMCPState(ctx); stateErr == nil && rev > lastWebMCPRev && lastWebMCPRev >= 0 {
-							shouldProbe = true
-						}
-					}
-					if shouldProbe {
-						if tools, rev, discErr := DiscoverWebMCPTools(ctx); discErr == nil {
-							visible := FilterWebMCPTools(tools, opts.WebMCPIncludeDebugging)
-							lastWebMCPURL = currentURL
-							if manifestText := FormatWebMCPManifest(visible); manifestText != "" {
-								lastWebMCPRev = rev
-								emit(EventWebMCP, fmt.Sprintf("Injected WebMCP manifest (%d tool(s), rev=%d)", len(visible), rev), map[string]any{
-									"count":    len(visible),
-									"revision": rev,
-									"url":      currentURL,
-								})
-								history = append(history, &genai.Content{
-									Role:  "user",
-									Parts: []*genai.Part{{Text: manifestText}},
-								})
-							} else {
-								lastWebMCPRev = -1
-							}
-						}
-					}
-				}
-
+			if part.FunctionCall == nil {
+				continue
 			}
+			hasToolCalls = true
+			actionName := resolveFunctionCallAction(part.FunctionCall)
+			if !IsToolKnown(actionName) {
+				hallucinatedName = actionName
+				emit(EventHallucination, fmt.Sprintf("Hallucinated Tool: %s", actionName), part.FunctionCall)
+				log.Printf("Intercepted hallucinated tool call: %s", actionName)
+				break
+			}
+			turnCalls = append(turnCalls, part.FunctionCall)
+		}
+
+		if hallucinatedName != "" {
+			// Drop the hallucinated model turn from history and inject a synthetic
+			// correction prompt so Vertex AI never sees an unmatched FunctionCall.
+			history = history[:len(history)-1]
+			correctionMsg := fmt.Sprintf("System Error: You attempted to use an invalid tool %q. Please only use tools explicitly provided in your configuration. Do not hallucinate tools like 'go_back', 'scroll_down', etc. Use the provided tools (e.g. 'computer' action='scroll_document' or 'navigate').", hallucinatedName)
+			history = append(history, &genai.Content{
+				Role:  "user",
+				Parts: []*genai.Part{{Text: correctionMsg}},
+			})
+			emit(EventLog, "Injected synthetic correction prompt for hallucinated tool", nil)
+			turnCalls = nil
+		}
+
+		var turnResponseParts []*genai.Part
+		var turnExtraParts []*genai.Part
+		var turnURL string
+		turnHadNavigation := false
+
+		for _, fc := range turnCalls {
+			actionName := resolveFunctionCallAction(fc)
+			emit(EventAction, fmt.Sprintf("Tool Call: %s", fc.Name), fc.Args)
+
+			ac := classifyAction(actionName)
+			resultMap, execErr := Execute(ctx, fc, vpWidth, vpHeight)
+			if execErr != nil {
+				log.Printf("Execute error: %v", execErr)
+			}
+			if actionName == "webmcp_execute_tool" && resultMap != nil {
+				if outMap, ok := resultMap["output"].(map[string]any); ok {
+					if ro, _ := outMap["read_only"].(bool); ro {
+						ac = actionClassPassive
+					}
+				}
+			}
+			if ac == actionClassNavigation {
+				turnHadNavigation = true
+			}
+
+			// Handle Safety Interaction if present.
+			// Per Gemini Computer Use Terms of Service, require_confirmation
+			// decisions from the model's safety system MUST involve a human.
+			// Auto-approval when no SafetyHandler is registered is a TOS
+			// violation — the correct behaviour is to terminate the session.
+			if safety, ok := fc.Args["safety_decision"].(map[string]any); ok {
+				explanation, _ := safety["explanation"].(string)
+				emit(EventSafety, "Safety Decision Required", explanation)
+
+				if safetyHandler == nil {
+					emit(EventStatus, "No SafetyHandler registered — cannot auto-approve require_confirmation. Terminating.", nil)
+					return nil
+				}
+
+				if !safetyHandler(explanation) {
+					emit(EventStatus, "User denied safety request. Terminating.", nil)
+					return nil
+				}
+				emit(EventStatus, "Safety request approved. Proceeding.", nil)
+			}
+
+			// Capture NEW screenshot for the next state.
+			newBuf, shotErr := capturePostActionScreenshot(ctx, i, ac, outputDir, emit, opts.DebugScreenshots)
+			if shotErr != nil {
+				emit(EventError, "Failed to capture post-action screenshot", shotErr)
+			}
+
+			// Debug DOM content
+			var postDom string
+			evalCtx, evalCancel := context.WithTimeout(ctx, 5*time.Second)
+			if dom, err := chromedp.Run(evalCtx, chromedp.Evaluate[string]("document.body ? document.body.innerText.substring(0, 500) : 'NO BODY'")); err == nil {
+				postDom = dom
+				emit(EventLog, fmt.Sprintf("Post-Action DOM Content: %q", postDom), nil)
+			}
+			evalCancel()
+
+			if resultMap == nil {
+				resultMap = make(map[string]any)
+			}
+			if execErr != nil {
+				resultMap["error"] = execErr.Error()
+			}
+			toolResp := &genai.Part{
+				FunctionResponse: &genai.FunctionResponse{
+					ID:       fc.ID,
+					Name:     fc.Name,
+					Response: resultMap,
+				},
+			}
+			if len(newBuf) > 0 {
+				toolResp.FunctionResponse.Parts = []*genai.FunctionResponsePart{
+					{
+						InlineData: &genai.FunctionResponseBlob{
+							MIMEType: "image/png",
+							Data:     newBuf,
+						},
+					},
+				}
+			} else {
+				emit(EventLog, "Post-action screenshot empty; sending text-only function response", nil)
+			}
+			turnResponseParts = append(turnResponseParts, toolResp)
+
+			if u, ok := resultMap["url"].(string); ok && u != "" {
+				turnURL = u
+			}
+
+			// --- hyt.5: Loop / thrash detection ---
+			thrash.recordAction(actionName, turnURL, fc.Args, postDom)
+			if thrash.repeating(3) {
+				emit(EventLoop, fmt.Sprintf("Loop detected: %q at %s repeated 3 times. Injecting correction.", actionName, turnURL), nil)
+				turnExtraParts = append(turnExtraParts, &genai.Part{
+					Text: "You appear to be repeating the same action without making progress. " +
+						"Stop, re-examine the current page state carefully, and try a different approach. " +
+						"If you cannot find the target element, use get_page_layout to scan all interactive elements.",
+				})
+				thrash = newThrashWindow(9)
+			}
+		}
+
+		// Append all FunctionResponses (and any post-turn AXTree / WebMCP context)
+		// in a single Role:"user" Content so the FunctionResponse count always
+		// matches the model turn's FunctionCall count.
+		if len(turnResponseParts) > 0 {
+			// --- hyt.4: Conditional AXTree (once per turn) ---
+			if opts.UseAXT && !turnHadNavigation {
+				axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight)
+				if err == nil {
+					if b, err := json.Marshal(axTree); err == nil {
+						emit(EventLog, "AXTree captured for this interaction turn", nil)
+						turnExtraParts = append(turnExtraParts, &genai.Part{
+							Text: fmt.Sprintf("Accessibility Tree (Semantic View):\n%s", string(b)),
+						})
+					}
+				}
+			} else if opts.UseAXT {
+				emit(EventLog, "AXTree skipped (post-navigation turn — model has fresh screenshot)", nil)
+			}
+
+			// --- ubz.4: Automatic WebMCP manifest observation (once per turn) ---
+			if opts.UseWebMCP {
+				shouldProbe := turnHadNavigation || (turnURL != "" && turnURL != lastWebMCPURL)
+				if !shouldProbe {
+					if rev, _, stateErr := WebMCPState(ctx); stateErr == nil && rev > lastWebMCPRev && lastWebMCPRev >= 0 {
+						shouldProbe = true
+					}
+				}
+				if shouldProbe {
+					if tools, rev, discErr := DiscoverWebMCPTools(ctx); discErr == nil {
+						visible := FilterWebMCPTools(tools, opts.WebMCPIncludeDebugging)
+						lastWebMCPURL = turnURL
+						if manifestText := FormatWebMCPManifest(visible); manifestText != "" {
+							lastWebMCPRev = rev
+							emit(EventWebMCP, fmt.Sprintf("Injected WebMCP manifest (%d tool(s), rev=%d)", len(visible), rev), map[string]any{
+								"count":    len(visible),
+								"revision": rev,
+								"url":      turnURL,
+							})
+							turnExtraParts = append(turnExtraParts, &genai.Part{Text: manifestText})
+						} else {
+							lastWebMCPRev = -1
+						}
+					}
+				}
+			}
+
+			history = append(history, buildTurnResponseContents(turnResponseParts, turnExtraParts)...)
 		}
 		// Prune old screenshots to save context window
 		pruneOldScreenshots(history, maxScreenshots)
@@ -876,6 +846,40 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	}
 
 	return nil
+}
+
+func resolveFunctionCallAction(fc *genai.FunctionCall) string {
+	if fc == nil {
+		return ""
+	}
+	if fc.Name == "computer" {
+		if a, ok := fc.Args["action"].(string); ok {
+			return a
+		}
+	}
+	return fc.Name
+}
+
+// buildTurnResponseContents batches all FunctionResponse parts for a model turn
+// into a pure Role:"user" Content (never mixing Text parts into the same
+// Content, which Vertex AI rejects), followed by an optional second Role:"user"
+// Content carrying post-turn contextual observations (AXTree, WebMCP manifest,
+// loop correction).
+func buildTurnResponseContents(responseParts, extraParts []*genai.Part) []*genai.Content {
+	var out []*genai.Content
+	if len(responseParts) > 0 {
+		out = append(out, &genai.Content{
+			Role:  "user",
+			Parts: responseParts,
+		})
+	}
+	if len(extraParts) > 0 {
+		out = append(out, &genai.Content{
+			Role:  "user",
+			Parts: extraParts,
+		})
+	}
+	return out
 }
 
 func pruneOldScreenshots(history []*genai.Content, maxScreenshots int) {
