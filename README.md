@@ -45,43 +45,69 @@ GOOGLE_CLOUD_PROJECT="your-project-id"
 GOOGLE_CLOUD_LOCATION="global"
 ```
 
-## Quick Start
+## Installation
 
-### 1. General Assistant (Now with TUI)
-Run the agent with a natural language prompt. By default, it launches a rich **Terminal UI** for real-time monitoring. The `-prompt` flag is **mandatory**.
-
+### Homebrew (macOS & Linux)
 ```bash
-go run main.go -prompt "Go to https://google.com and search for 'Gemini Computer Use Go SDK'"
+brew install ghchinoy/tap/riptide
+```
+*(Or tap first: `brew tap ghchinoy/tap && brew install riptide`)*
+
+### Prebuilt Binaries (GitHub Releases)
+Download the latest `darwin` or `linux` (`arm64` / `amd64`) tarball and `checksums.txt` from [GitHub Releases](https://github.com/ghchinoy/riptide/releases/latest), or run the install script:
+```bash
+curl -fsSL https://raw.githubusercontent.com/ghchinoy/riptide/main/scripts/install.sh | sh
 ```
 
-### 2. Classic Logging Mode
-If you prefer standard stdout logging or are running in a non-interactive environment, disable the TUI:
+### Build from Source
+```bash
+git clone https://github.com/ghchinoy/riptide.git
+cd riptide
+make build-agent
+./bin/riptide --version
+```
+
+## Quick Start
+
+### 1. General Assistant (TUI & Headless)
+Run the agent with a natural language prompt. By default, `--tui=true` launches a rich **Terminal UI** for real-time monitoring; pass `--tui=false` (or `RIPTIDE_NO_TUI=1`) for stdout logging in non-interactive environments.
 
 ```bash
-go run main.go -prompt "..." -tui=false
+riptide run --prompt "Go to https://google.com and search for 'Gemini Computer Use Go SDK'" --tui
+```
+
+```bash
+riptide run --prompt "Go to https://google.com and search for 'Gemini Computer Use Go SDK'" --tui=false
+```
+
+### 2. WebMCP & Session Secrets
+Riptide automatically discovers and executes Chrome 159+ WebMCP page tools (`document.modelContext`) alongside visual screenshots, and supports passing credentials safely via `--secret`, `--secret-file`, or `--secret-env` (using `{{secret:NAME}}` placeholders so raw secrets never enter Vertex AI prompts or session logs):
+
+```bash
+# Inspect WebMCP tools on any page without an LLM call
+riptide webmcp --url https://webmcp-live.ghc.wtf/
+
+# Hybrid Computer Use + WebMCP run with a file-backed secret
+riptide run \
+  --secret-file API_KEY=~/keys/api.txt \
+  --prompt "Go to https://webmcp-live.ghc.wtf/, enter {{secret:API_KEY}} and click Save key, then inspect the board."
 ```
 
 ### 3. Visual Debugging (The "Black Box" Recorder)
-Use the `-gif` flag to generate a replay of the agent's session. This is crucial for debugging *why* an agent failed or verifying a test run.
+Use the `--gif` flag to generate a replay of the agent's session. This is crucial for debugging *why* an agent failed or verifying a test run.
 
 ```bash
-go run main.go -prompt "..." -gif
+riptide run --prompt "..." --gif
 ```
 *Output:* `sessions/<session-uuid>/session.gif`
 
-### 4. Web-Based Session Viewer (New!)
-Browse your session history, review agent reasoning, and view high-resolution turn-by-turn screenshot galleries in a beautiful web interface.
+### 4. Web-Based Session Viewer
+Browse your session history, review model/token/latency telemetry, WebMCP events, safety alerts, and turn-by-turn screenshot lightboxes in the Lustrous Lit web interface.
 
 **Build and Start:**
 ```bash
-# 1. Build the Lit frontend
-(cd frontend && npm install && npm run build)
-
-# 2. Build the Go backend
-go build -o session-viewer cmd/session-viewer/main.go
-
-# 3. Start the viewer
-./session-viewer
+make build-viewer
+./bin/session-viewer
 ```
 *Access:* **`http://localhost:8083`**
 
@@ -90,10 +116,10 @@ The project includes a `testserver` to validate agent behavior against a control
 
 ```bash
 # Start the local test bench
-go run cmd/testserver/main.go &
+go run ./cmd/testserver &
 
 # Dispatch the agent
-go run main.go -prompt "Go to http://localhost:8080, enter 'Agent Smith' as the name, and click Submit." -gif
+riptide run --prompt "Go to http://localhost:8080, enter 'Agent Smith' as the name, and click Submit." --gif
 ```
 
 ## Supported Actions
