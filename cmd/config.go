@@ -90,6 +90,7 @@ session:
   transparent_ua: %v
   user_agent: "%s"
   gif: false
+  video: false
   show_browser: false
   mode: "default"
 
