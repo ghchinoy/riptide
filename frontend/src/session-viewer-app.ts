@@ -17,6 +17,7 @@
 import '@ghchinoy/lustrous-lit/theme.css';
 import '@ghchinoy/lustrous-lit/fonts.css';
 import './styles.css';
+import './icons';
 
 import { html, css, nothing } from 'lit';
 import { customElement, query, state } from 'lit/decorators.js';
@@ -53,6 +54,7 @@ import {
 } from './types';
 
 const THEME_STORAGE_KEY = 'riptide.viewer.theme';
+const SIDEBAR_STORAGE_KEY = 'riptide.viewer.sidebarCollapsed';
 
 type SessionFilter = 'all' | 'active' | 'webmcp' | 'alerts';
 
@@ -122,9 +124,29 @@ export class SessionViewerApp extends LustrousElement {
     if (typeof window !== 'undefined') {
       this.themePreference = readLustrousThemePreference(THEME_STORAGE_KEY, 'system');
       setLustrousTheme(this.themePreference, { storageKey: THEME_STORAGE_KEY });
+      this.sidebarCollapsed = this._readSidebarCollapsed();
       this._syncActiveSessionFromLocation();
       window.addEventListener('vaadin-router-location-changed', this._onLocationChanged);
       window.addEventListener('popstate', this._onLocationChanged);
+    }
+  }
+
+  private _readSidebarCollapsed(): boolean {
+    try {
+      return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  private _setSidebarCollapsed(collapsed: boolean) {
+    this.sidebarCollapsed = collapsed;
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? 'true' : 'false');
+      } catch {
+        // Ignore storage quota/privacy-mode errors.
+      }
     }
   }
 
@@ -250,7 +272,7 @@ export class SessionViewerApp extends LustrousElement {
     if (this.viewport.isShellMobile) {
       this.drawerOpen = true;
     } else if (this.sidebarCollapsed) {
-      this.sidebarCollapsed = false;
+      this._setSidebarCollapsed(false);
     }
     await this.updateComplete;
     this.searchBar?.focus();
@@ -295,7 +317,7 @@ export class SessionViewerApp extends LustrousElement {
         ?collapsed=${isCollapsed}
         @lustrous-change=${(e: CustomEvent<{ collapsed: boolean }>) => {
           if (e.target !== e.currentTarget) return;
-          this.sidebarCollapsed = e.detail.collapsed;
+          this._setSidebarCollapsed(e.detail.collapsed);
         }}
       >
         <lustrous-sidebar-header

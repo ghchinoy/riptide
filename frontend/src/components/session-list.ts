@@ -18,6 +18,7 @@ import { html, css } from 'lit';
 import { customElement } from 'lit/decorators.js';
 import { LustrousElement, lustrousBase } from '@ghchinoy/lustrous-lit/theme';
 
+import '../icons';
 import '@ghchinoy/lustrous-lit/components/lustrous-badge';
 import '@ghchinoy/lustrous-lit/components/lustrous-box';
 import '@ghchinoy/lustrous-lit/components/lustrous-flex';

@@ -22,6 +22,7 @@ import {
   lustrousBase,
 } from '@ghchinoy/lustrous-lit/theme';
 
+import '../icons';
 import '@ghchinoy/lustrous-lit/components/lustrous-badge';
 import '@ghchinoy/lustrous-lit/components/lustrous-banner';
 import '@ghchinoy/lustrous-lit/components/lustrous-box';
@@ -882,6 +883,7 @@ export class SessionDetail extends LustrousElement {
       </lustrous-flex>
 
       <lustrous-photo-lightbox
+        rounded
         ?open=${this.lightboxOpen}
         src=${this.lightboxSrc}
         label=${this.lightboxLabel || 'Session screenshot'}

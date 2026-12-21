@@ -31,6 +31,7 @@ const SAMPLE_LIST: SessionSummary[] = [
 describe('<session-viewer-app>', () => {
   afterEach(() => {
     document.body.innerHTML = '';
+    window.localStorage.clear();
     vi.unstubAllGlobals();
   });
 
@@ -150,5 +151,43 @@ describe('<session-viewer-app>', () => {
 
     expect(el.sessions.length).toBe(2);
     expect(el.shadowRoot!.querySelectorAll('lustrous-sidebar-item').length).toBe(2);
+  });
+
+  it('persists collapsed sidebar preference across remounts via localStorage', async () => {
+    vi.stubGlobal('WebSocket', undefined);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => SAMPLE_LIST,
+      }),
+    );
+
+    const first = document.createElement('session-viewer-app') as SessionViewerApp;
+    document.body.appendChild(first);
+    await first.updateComplete;
+
+    const sidebar = first.shadowRoot!.querySelector('lustrous-sidebar')!;
+    sidebar.dispatchEvent(
+      new CustomEvent('lustrous-change', {
+        detail: { collapsed: true },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+    await first.updateComplete;
+    expect(window.localStorage.getItem('riptide.viewer.sidebarCollapsed')).toBe('true');
+
+    // Simulate reload by unmounting and mounting a fresh <session-viewer-app>.
+    first.remove();
+    const reloaded = document.createElement('session-viewer-app') as SessionViewerApp;
+    document.body.appendChild(reloaded);
+    await reloaded.updateComplete;
+
+    expect(reloaded.sidebarCollapsed).toBe(true);
+    expect(reloaded.shadowRoot!.querySelector('lustrous-search-bar')).toBeNull();
+    expect(reloaded.shadowRoot!.querySelector('.collapsed-search-trigger')).not.toBeNull();
   });
 });
