@@ -8,6 +8,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
+_Major release introducing Gherkin behavioral testing (`riptide test` + 3-layer verification), native CDP `--video` MP4 capture, interactive Session Viewer Replay Mode with live WebSocket tailing, and single-binary `//go:embed` packaging (`riptide viewer`)._
+
+### Added
+
+- **Gherkin Behavioral Testing & 3-Layer Verification (`riptide-pi8`, `riptide-mkq.5`, `riptide-74d`):**
+  - `pkg/gherkin`: Gherkin `.feature` parser, tag/scenario filtering (`--feature`, `--scenario`, `--tags`), and BDD prompt compiler (`--mode bdd`).
+  - **Layer 1 Continuous CDP Invariants (`pkg/computer/invariants.go`, `--invariants`):** Deterministic runtime monitoring for uncaught JS exceptions, console errors, secret leaks, and declarative JS predicates.
+  - **Layer 2 Action-Trace & Testserver Assertions (`pkg/results`, `riptide-pi8.9`):** Deterministic post-run validation of tool traces, required/forbidden tools, and offline testserver state.
+  - **Layer 3 `Then`-Outcome Verification Oracle (`--verify`):** Structured post-session verdict generation persisted to `verification.json`.
+  - **Unified Suite Runner (`riptide test`, `pkg/suite`, `riptide-pi8.6`, `riptide-pi8.10`):** Reusable suite manifest loader with JSON, Markdown, and JUnit XML CI reporters, offline behavioral suite (`suites/behavioral`), and WebMCP live BDD acceptance suite (`suites/webmcp-live`).
+  - Accepted Behavioral Testing ADR, behavioral testing guide, CLI reference updates, and Post 06 refresh (`riptide-pi8.5`, `riptide-pi8.7`).
+- **Native CDP `--video` Session Capture (`riptide-qqw.21`):**
+  - Added `--video` flag on `riptide run` (and `session.video` config key) streaming Chrome DevTools Protocol `Page.startScreencast` JPEG frames into `ffmpeg` (`libx264`, `yuv420p`, `-fps_mode vfr`, `+faststart`) to record `sessions/<id>/session.mp4` with zero Playwright or Node runtime dependency.
+- **Single-Binary Embedded Session Viewer (`riptide-qqw.17`):**
+  - Embedded compiled `frontend/dist` assets into the Go binary via `frontend/embed.go` (`//go:embed all:dist`) with on-disk `frontend/dist` precedence for local Vite dev and a tracked `.gitkeep` CI placeholder.
+  - Promoted `riptide viewer` (keeping `riptide serve` as an alias) honoring `--sessions-dir` and `--port`, and updated `.github/workflows/release.yml` to build and test the frontend before GoReleaser so `brew install ghchinoy/tap/riptide` ships a working Session Viewer from any directory.
+- **Interactive Replay Mode & Live Session Viewer Tail (`riptide-qqw.13`, `riptide-qqw.16`, `riptide-qqw.18`, `riptide-qqw.19`, `riptide-qqw.20`):**
+  - Added `<session-replay>` with `Timeline | Replay` mode switching, synchronized turn scrubber, cumulative token/latency progress bars, GIF/MP4 playback stage, and `<lustrous-video-lightbox>`.
+  - Added `pkg/viewer/watcher.go` disk-watching WebSocket stream (`/api/v1/sessions/stream` + `session_snapshot`) for zero-refresh live tailing of standalone CLI and benchmark runs.
+  - Added Riptide SVG/ICO favicon and `localStorage`-persisted sidebar collapse state.
+
+### Changed
+
+- **Lustrous Lit `v0.4.0` (`riptide-qqw.18`):** Upgraded Session Viewer to `@ghchinoy/lustrous-lit@^0.4.0` with tree-shaken `frontend/src/icons.ts` icon registration.
+- **README & Release Docs:** Added Homebrew tap installation (`brew install ghchinoy/tap/riptide`), GitHub Releases, WebMCP, and session secrets quick-start guidance.
+
+### Fixed
+
+- **Large Multi-Turn Session Log Parsing (`riptide-qqw.22`):** Raised `bufio.Scanner` max buffer in `pkg/results/parser.go` to 10 MiB (`results.MaxLogLineBytes` / `results.NewLogScanner`), wired into `cmd/sessions.go`, and fixed status matching so long 25–32 turn sessions with >300 KiB `[raw]` lines parse without `bufio.ErrTooLong`.
+- **Session Viewer Header Layout:** Fixed `Timeline | Replay` and telemetry segmented controls from shrinking or overlapping on narrow viewports.
+
 ## [0.2.2] - 2026-12-20
 
 _Publishes Homebrew Cask (`brew install ghchinoy/tap/riptide`) alongside cross-platform GitHub Release binaries._
