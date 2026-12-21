@@ -333,6 +333,11 @@ func cleanLogField(s string) string {
 	return strings.TrimSpace(strings.TrimSuffix(s, " <nil>"))
 }
 
+// ListSessions returns all recorded sessions under sessionsBaseDir sorted newest-first.
+func ListSessions(sessionsBaseDir string) ([]Session, error) {
+	return listSessions(sessionsBaseDir)
+}
+
 func listSessions(sessionsBaseDir string) ([]Session, error) {
 	entries, err := os.ReadDir(sessionsBaseDir)
 	if err != nil {
@@ -417,6 +422,12 @@ func getSessionHandler(sessionsBaseDir string) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 	}
+}
+
+// GetSessionDetail parses and returns the full telemetry, turns, and logs for
+// a recorded session ID under sessionsBaseDir.
+func GetSessionDetail(sessionsBaseDir, id string) (*SessionDetailResponse, error) {
+	return parseSessionDetail(sessionsBaseDir, id)
 }
 
 func parseSessionDetail(sessionsBaseDir, id string) (*SessionDetailResponse, error) {

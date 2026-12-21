@@ -23,14 +23,19 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-func handleGetAccessibilityTree(ctx context.Context, args map[string]any, width, height int) (any, error) {
-	log.Printf("Getting accessibility tree...")
+// GetAccessibilityTree fetches and returns the simplified interactive
+// accessibility tree for the active browser target.
+func GetAccessibilityTree(ctx context.Context) ([]SimpleAXNode, error) {
 	res, err := chromedp.Call(ctx, accessibility.GetFullAXTree, accessibility.GetFullAXTreeParams{})
 	if err != nil {
 		return nil, err
 	}
-
 	return simplifyAXTree(res.Nodes), nil
+}
+
+func handleGetAccessibilityTree(ctx context.Context, args map[string]any, width, height int) (any, error) {
+	log.Printf("Getting accessibility tree...")
+	return GetAccessibilityTree(ctx)
 }
 
 type SimpleAXNode struct {
