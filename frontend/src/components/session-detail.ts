@@ -137,6 +137,17 @@ export class SessionDetail extends LustrousElement {
       .action-chip {
         max-width: 100%;
       }
+      .header-meta {
+        flex: 1 1 0;
+        min-width: 0;
+      }
+      .header-actions {
+        flex-shrink: 0;
+      }
+      .view-mode-control {
+        width: 180px;
+        flex-shrink: 0;
+      }
       @media (forced-colors: active) {
         .stat-card,
         .screenshot-tile {
@@ -804,7 +815,7 @@ export class SessionDetail extends LustrousElement {
                 gap="m"
                 mobile-direction="column"
               >
-                <lustrous-flex direction="column" gap="s">
+                <lustrous-flex class="header-meta" direction="column" gap="s">
                   <lustrous-flex align="center" gap="s" wrap="wrap">
                     <lustrous-text variant="headline-medium" heading="2">
                       Session ${s.id}
@@ -837,8 +848,9 @@ export class SessionDetail extends LustrousElement {
                   </lustrous-text>
                 </lustrous-flex>
 
-                <lustrous-flex align="center" gap="s">
+                <lustrous-flex class="header-actions" align="center" gap="s">
                   <lustrous-segmented-control
+                    class="view-mode-control"
                     size="s"
                     label="Session view mode"
                     .options=${[

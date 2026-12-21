@@ -194,6 +194,14 @@ export class SessionReplay extends LustrousElement {
         word-break: break-word;
         overflow-wrap: anywhere;
       }
+      .replay-segmented {
+        flex-shrink: 0;
+        width: 180px;
+      }
+      .replay-speed {
+        flex-shrink: 0;
+        width: 156px;
+      }
       @media (forced-colors: active) {
         .stage-card,
         .inspector-card,
@@ -373,6 +381,7 @@ export class SessionReplay extends LustrousElement {
               ${this.mediaMode === 'frames'
                 ? html`
                     <lustrous-segmented-control
+                      class="replay-segmented"
                       size="s"
                       label="Screenshot framing"
                       .options=${[
@@ -390,6 +399,7 @@ export class SessionReplay extends LustrousElement {
               ${mediaOptions.length > 1
                 ? html`
                     <lustrous-segmented-control
+                      class="replay-segmented"
                       size="s"
                       label="Replay media source"
                       .options=${mediaOptions}
@@ -538,6 +548,7 @@ export class SessionReplay extends LustrousElement {
 
           <lustrous-flex align="center" gap="m" wrap="wrap">
             <lustrous-segmented-control
+              class="replay-speed"
               size="s"
               label="Playback speed"
               .options=${speedOptions}
