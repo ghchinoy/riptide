@@ -377,6 +377,10 @@ func formatActionSummary(turn int, fc *genai.FunctionCall, actionName string, re
 
 // RunOptions encapsulates all runtime configuration parameters for computer.Run.
 type RunOptions struct {
+	Driver                   Driver     // Optional pre-constructed Driver (overrides DriverKind).
+	DriverKind               DriverKind // Execution backend: chrome (default) | cua | macos | mcp.
+	DriverCommand            string     // Optional command line for external MCP driver (--driver-cmd).
+	TargetApp                string     // Optional target desktop app name or bundle ID (--target-app).
 	MakeGif                  bool
 	MakeVideo                bool
 	ShowBrowser              bool
@@ -460,137 +464,174 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 		return fmt.Errorf("failed to create output dir: %w", err)
 	}
 
-	// 1. Setup Chromedp
-	var allocCtx context.Context
-	var allocCancel context.CancelFunc
-	var targetID target.ID
-	isAttachingToExistingTab := false
+	// 1. Setup Driver (built-in ChromedpDriver by default, or pluggable desktop MCPDriver)
+	var (
+		drv                      Driver
+		chromeDrv                *ChromedpDriver
+		monitor                  *InvariantMonitor
+		isAttachingToExistingTab bool
+		vpWidth, vpHeight        = 1280, 1024
+	)
 
-	if opts.AttachURL != "" {
-		emit(EventStatus, fmt.Sprintf("Connecting to remote browser at %s...", opts.AttachURL), nil)
-		allocCtx, allocCancel = remote.NewAllocator(ctx, opts.AttachURL)
-
-		tid, err := ResolveTargetID(allocCtx, opts.TabID, opts.TabURLMatch)
+	if opts.Driver != nil {
+		drv = opts.Driver
+		vpWidth, vpHeight = drv.Viewport()
+		emit(EventStatus, fmt.Sprintf("Using injected %s driver (%s)...", drv.Name(), drv.Environment()), nil)
+	} else {
+		kind, err := ParseDriverKind(string(opts.DriverKind))
 		if err != nil {
-			allocCancel()
 			return err
 		}
-		if tid != "" {
-			targetID = tid
-			isAttachingToExistingTab = true
-			emit(EventStatus, fmt.Sprintf("Attaching to existing tab target ID %s...", targetID), nil)
+
+		if kind != DriverChrome {
+			emit(EventStatus, fmt.Sprintf("Connecting to %s desktop driver...", kind), nil)
+			mcpDrv, err := NewMCPDriver(ctx, MCPDriverConfig{
+				Kind:      kind,
+				Command:   opts.DriverCommand,
+				TargetApp: opts.TargetApp,
+				Secrets:   opts.Secrets,
+			})
+			if err != nil {
+				return err
+			}
+			defer func() { _ = mcpDrv.Close() }()
+			drv = mcpDrv
+			vpWidth, vpHeight = drv.Viewport()
+			if opts.MakeVideo {
+				emit(EventLog, "Warning: --video CDP screencast is only supported with --driver chrome; use --gif for desktop session replays", nil)
+			}
+			if opts.Invariants != nil {
+				emit(EventLog, "Note: Layer 1 CDP runtime invariants are skipped for non-Chrome desktop drivers", nil)
+			}
 		} else {
-			emit(EventStatus, "Opening new tab in remote browser...", nil)
-		}
-	} else {
-		emit(EventStatus, "Initializing browser allocator...", nil)
-		execOpts := append(chromedp.DefaultExecAllocatorOptions[:],
-			chromedp.WindowSize(1280, 1024),
-			chromedp.NoSandbox,
-			chromedp.DisableGPU,
-			chromedp.UserAgent(opts.UserAgent),
-		)
-		if opts.ShowBrowser {
-			execOpts = append(execOpts, chromedp.Flag("headless", false))
-		} else {
-			execOpts = append(execOpts, chromedp.Headless)
-		}
-		allocCtx, allocCancel = chromedp.NewExecAllocator(ctx, execOpts...)
-	}
-	defer allocCancel()
+			var allocCtx context.Context
+			var allocCancel context.CancelFunc
+			var targetID target.ID
 
-	emit(EventStatus, "Creating browser context...", nil)
-	ctxOpts := []chromedp.ContextOption{chromedp.WithLogf(log.Printf)}
-	if targetID != "" {
-		ctxOpts = append(ctxOpts, chromedp.WithTargetID(targetID))
-	}
-	if isAttachingToExistingTab {
-		ctxOpts = append(ctxOpts, chromedp.WithDetachOnCancel())
-	}
+			if opts.AttachURL != "" {
+				emit(EventStatus, fmt.Sprintf("Connecting to remote browser at %s...", opts.AttachURL), nil)
+				allocCtx, allocCancel = remote.NewAllocator(ctx, opts.AttachURL)
 
-	browserCtx, browserCancel := chromedp.NewContext(allocCtx, ctxOpts...)
-	defer browserCancel()
-	ctx = WithWebMCPRuntime(browserCtx, WebMCPRuntimeConfig{
-		AllowConsequential: opts.AllowConsequentialWebMCP,
-		IncludeDebugging:   opts.WebMCPIncludeDebugging,
-		SafetyHandler:      safetyHandler,
-		Emit:               emit,
-	})
-	ctx = WithSecretStore(ctx, opts.Secrets)
-
-	var monitor *InvariantMonitor
-	if opts.Invariants != nil {
-		monitor = NewInvariantMonitor(*opts.Invariants, opts.Secrets)
-		if err := monitor.Attach(ctx); err != nil {
-			emit(EventLog, fmt.Sprintf("Warning: failed to attach invariant monitor: %v", err), nil)
-		}
-	}
-
-	// Ensure the target is initialized with the long-lived context and enforce
-	// an exact 1280x1024 CSS viewport for managed browsers. WindowSize alone
-	// includes Chrome window chrome on macOS / new-headless mode, yielding an
-	// ~1280x881 screenshot that shifts normalized [0,1000] Y click coordinates
-	// downward when denormalized against 1024px.
-	vpWidth, vpHeight := 1280, 1024
-	initActions := []chromedp.Action[chromedp.Void]{
-		chromedp.Func(func(context.Context, *chromedp.Target) error {
-			return nil
-		}),
-	}
-	if !isAttachingToExistingTab {
-		initActions = append(initActions, chromedp.EmulateViewport(int64(vpWidth), int64(vpHeight)))
-	}
-	if err := chromedp.Do(ctx, initActions...); err != nil {
-		return fmt.Errorf("failed to initialize browser: %w", err)
-	}
-	if isAttachingToExistingTab {
-		if dims, err := chromedp.Run(ctx, chromedp.Evaluate[[]int](`[window.innerWidth, window.innerHeight]`)); err == nil && len(dims) == 2 && dims[0] > 0 && dims[1] > 0 {
-			vpWidth, vpHeight = dims[0], dims[1]
-		}
-	}
-
-	if opts.MakeVideo {
-		videoPath := filepath.Join(sessionPath, "session.mp4")
-		recorder := NewScreencastRecorder(videoPath, ScreencastOptions{
-			MaxWidth:  vpWidth,
-			MaxHeight: vpHeight,
-		})
-		if err := recorder.Start(ctx); err != nil {
-			emit(EventLog, fmt.Sprintf("Warning: video capture disabled (%v)", err), nil)
-		} else {
-			emit(EventStatus, fmt.Sprintf("Recording video via CDP screencast to %s", videoPath), nil)
-			defer func() {
-				stats, stopErr := recorder.Stop()
-				if stopErr != nil {
-					emit(EventError, "Error finalizing video recording", stopErr)
-					return
+				tid, err := ResolveTargetID(allocCtx, opts.TabID, opts.TabURLMatch)
+				if err != nil {
+					allocCancel()
+					return err
 				}
-				if stats.Frames == 0 {
-					emit(EventLog, "Video capture finished with 0 frames; skipped session.mp4", nil)
-					return
+				if tid != "" {
+					targetID = tid
+					isAttachingToExistingTab = true
+					emit(EventStatus, fmt.Sprintf("Attaching to existing tab target ID %s...", targetID), nil)
+				} else {
+					emit(EventStatus, "Opening new tab in remote browser...", nil)
 				}
-				emit(EventStatus, fmt.Sprintf("Video recorded: %s (%d frames, %d dropped)", videoPath, stats.Frames, stats.Dropped), nil)
-			}()
+			} else {
+				emit(EventStatus, "Initializing browser allocator...", nil)
+				execOpts := append(chromedp.DefaultExecAllocatorOptions[:],
+					chromedp.WindowSize(1280, 1024),
+					chromedp.NoSandbox,
+					chromedp.DisableGPU,
+					chromedp.UserAgent(opts.UserAgent),
+				)
+				if opts.ShowBrowser {
+					execOpts = append(execOpts, chromedp.Flag("headless", false))
+				} else {
+					execOpts = append(execOpts, chromedp.Headless)
+				}
+				allocCtx, allocCancel = chromedp.NewExecAllocator(ctx, execOpts...)
+			}
+			defer allocCancel()
+
+			emit(EventStatus, "Creating browser context...", nil)
+			ctxOpts := []chromedp.ContextOption{chromedp.WithLogf(log.Printf)}
+			if targetID != "" {
+				ctxOpts = append(ctxOpts, chromedp.WithTargetID(targetID))
+			}
+			if isAttachingToExistingTab {
+				ctxOpts = append(ctxOpts, chromedp.WithDetachOnCancel())
+			}
+
+			browserCtx, browserCancel := chromedp.NewContext(allocCtx, ctxOpts...)
+			defer browserCancel()
+			ctx = WithWebMCPRuntime(browserCtx, WebMCPRuntimeConfig{
+				AllowConsequential: opts.AllowConsequentialWebMCP,
+				IncludeDebugging:   opts.WebMCPIncludeDebugging,
+				SafetyHandler:      safetyHandler,
+				Emit:               emit,
+			})
+			ctx = WithSecretStore(ctx, opts.Secrets)
+
+			if opts.Invariants != nil {
+				monitor = NewInvariantMonitor(*opts.Invariants, opts.Secrets)
+				if err := monitor.Attach(ctx); err != nil {
+					emit(EventLog, fmt.Sprintf("Warning: failed to attach invariant monitor: %v", err), nil)
+				}
+			}
+
+			// Ensure the target is initialized with the long-lived context and enforce
+			// an exact 1280x1024 CSS viewport for managed browsers. WindowSize alone
+			// includes Chrome window chrome on macOS / new-headless mode, yielding an
+			// ~1280x881 screenshot that shifts normalized [0,1000] Y click coordinates
+			// downward when denormalized against 1024px.
+			initActions := []chromedp.Action[chromedp.Void]{
+				chromedp.Func(func(context.Context, *chromedp.Target) error {
+					return nil
+				}),
+			}
+			if !isAttachingToExistingTab {
+				initActions = append(initActions, chromedp.EmulateViewport(int64(vpWidth), int64(vpHeight)))
+			}
+			if err := chromedp.Do(ctx, initActions...); err != nil {
+				return fmt.Errorf("failed to initialize browser: %w", err)
+			}
+			if isAttachingToExistingTab {
+				if dims, err := chromedp.Run(ctx, chromedp.Evaluate[[]int](`[window.innerWidth, window.innerHeight]`)); err == nil && len(dims) == 2 && dims[0] > 0 && dims[1] > 0 {
+					vpWidth, vpHeight = dims[0], dims[1]
+				}
+			}
+
+			chromeDrv = NewChromedpDriver(ctx, vpWidth, vpHeight, opts.WebMCPIncludeDebugging, nil)
+			drv = chromeDrv
+
+			if opts.MakeVideo {
+				videoPath := filepath.Join(sessionPath, "session.mp4")
+				recorder := NewScreencastRecorder(videoPath, ScreencastOptions{
+					MaxWidth:  vpWidth,
+					MaxHeight: vpHeight,
+				})
+				if err := recorder.Start(ctx); err != nil {
+					emit(EventLog, fmt.Sprintf("Warning: video capture disabled (%v)", err), nil)
+				} else {
+					emit(EventStatus, fmt.Sprintf("Recording video via CDP screencast to %s", videoPath), nil)
+					defer func() {
+						stats, stopErr := recorder.Stop()
+						if stopErr != nil {
+							emit(EventError, "Error finalizing video recording", stopErr)
+							return
+						}
+						if stats.Frames == 0 {
+							emit(EventLog, "Video capture finished with 0 frames; skipped session.mp4", nil)
+							return
+						}
+						emit(EventStatus, fmt.Sprintf("Video recorded: %s (%d frames, %d dropped)", videoPath, stats.Frames, stats.Dropped), nil)
+					}()
+				}
+			}
 		}
 	}
 
 	// Configure the model.
 	// SystemInstruction holds the agent persona and constraints, kept separate
-	// from the user's task prompt per Gemini 3.5 Flash best practices.
+	// from the user's task prompt per Gemini Computer Use best practices.
 	// ThinkingConfig enables internal chain-of-thought reasoning, which
 	// significantly improves multi-step accuracy on complex computer use tasks.
-	// EnablePromptInjectionDetection activates Gemini 3.5 Flash's built-in
-	// adversarial training to detect and stop on indirect prompt injection.
+	// EnablePromptInjectionDetection activates adversarial training to detect
+	// and stop on indirect prompt injection.
 	config := &genai.GenerateContentConfig{
 		SystemInstruction: buildSystemInstructionWithOptions(opts.Secrets, opts.Mode),
 		Tools: []*genai.Tool{
 			{
 				ComputerUse: &genai.ComputerUse{
-					// Browser is the environment used by this chromedp-based agent.
-					Environment: genai.EnvironmentBrowser,
-					// Enable Gemini 3.5 Flash's adversarial prompt injection detection.
-					// When triggered, the model will stop with FinishReason SAFETY or
-					// PROHIBITED_CONTENT instead of executing the injected instructions.
+					Environment:                    drv.Environment(),
 					EnablePromptInjectionDetection: boolPtr(true),
 				},
 			},
@@ -616,39 +657,42 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 		},
 	}
 
-	// Add any custom skills to the tools schema (omitting WebMCP meta-tools when
-	// WebMCP observation/execution is explicitly disabled).
-	customDecls := GetCustomSkillDeclarations()
-	var activeDecls []*genai.FunctionDeclaration
-	for _, decl := range customDecls {
-		if !opts.UseWebMCP && (decl.Name == "webmcp_list_tools" || decl.Name == "webmcp_execute_tool") {
-			continue
+	// Add browser custom skills only for browser drivers (omitting WebMCP
+	// meta-tools when WebMCP observation/execution is disabled or unsupported).
+	if drv.Environment() == genai.EnvironmentBrowser {
+		customDecls := GetCustomSkillDeclarations()
+		var activeDecls []*genai.FunctionDeclaration
+		for _, decl := range customDecls {
+			if (!opts.UseWebMCP || !drv.SupportsWebMCP()) && (decl.Name == "webmcp_list_tools" || decl.Name == "webmcp_execute_tool") {
+				continue
+			}
+			activeDecls = append(activeDecls, decl)
 		}
-		activeDecls = append(activeDecls, decl)
-	}
-	if len(activeDecls) > 0 {
-		config.Tools = append(config.Tools, &genai.Tool{
-			FunctionDeclarations: activeDecls,
-		})
+		if len(activeDecls) > 0 {
+			config.Tools = append(config.Tools, &genai.Tool{
+				FunctionDeclarations: activeDecls,
+			})
+		}
 	}
 
 	// 3. Pre-flight Diagnostics
 	emit(EventStatus, "Running pre-flight diagnostics...", nil)
-	// Create a sub-context just for pre-flight
-	pfCtx, pfCancel := context.WithTimeout(ctx, 30*time.Second)
-
-	if !isAttachingToExistingTab {
-		if err := chromedp.Do(pfCtx, chromedp.Navigate("about:blank")); err != nil {
-			pfCancel()
-			return fmt.Errorf("ENVIRONMENT NOT READY: failed to launch browser or navigate to blank page: %w. Please ensure Chrome/Chromium is installed and accessible", err)
-		}
-	}
 	var finalURL string
-	if u, err := chromedp.Run(pfCtx, chromedp.Location()); err == nil {
-		finalURL = u
-		log.Printf("Pre-flight final URL: %s", finalURL)
+	if chromeDrv != nil {
+		// Create a sub-context just for pre-flight
+		pfCtx, pfCancel := context.WithTimeout(ctx, 30*time.Second)
+		if !isAttachingToExistingTab {
+			if err := chromedp.Do(pfCtx, chromedp.Navigate("about:blank")); err != nil {
+				pfCancel()
+				return fmt.Errorf("ENVIRONMENT NOT READY: failed to launch browser or navigate to blank page: %w. Please ensure Chrome/Chromium is installed and accessible", err)
+			}
+		}
+		if u, err := chromedp.Run(pfCtx, chromedp.Location()); err == nil {
+			finalURL = u
+			log.Printf("Pre-flight final URL: %s", finalURL)
+		}
+		pfCancel()
 	}
-	pfCancel()
 	emit(EventStatus, "Environment ready.", nil)
 
 	// Track latest browser state and redacted action summaries for Layer 3 verification.
@@ -674,35 +718,51 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 		},
 	})
 
-	// Capture initial screenshot
+	// Capture initial screenshot and optional semantic state.
 	emit(EventStatus, "Starting Computer Use Session", nil)
 	emit(EventLog, fmt.Sprintf("Prompt: %s", safePrompt), nil)
 
-	buf, err := captureInitialScreenshot(ctx, outputDir, emit)
-	if err != nil {
-		return err
-	}
+	var buf []byte
+	var initialAXT string
+	if chromeDrv != nil {
+		var err error
+		buf, err = captureInitialScreenshot(ctx, outputDir, emit)
+		if err != nil {
+			return err
+		}
 
-	// Debug: Check if DOM is empty
-	domCtx, domCancel := context.WithTimeout(ctx, 5*time.Second)
-	if dom, err := chromedp.Run(domCtx, chromedp.Evaluate[string]("document.body ? document.body.innerText.substring(0, 500) : 'NO BODY'")); err == nil {
-		emit(EventLog, fmt.Sprintf("Initial DOM Content: %q", dom), nil)
-	}
-	domCancel()
+		// Debug: Check if DOM is empty
+		domCtx, domCancel := context.WithTimeout(ctx, 5*time.Second)
+		if dom, err := chromedp.Run(domCtx, chromedp.Evaluate[string]("document.body ? document.body.innerText.substring(0, 500) : 'NO BODY'")); err == nil {
+			emit(EventLog, fmt.Sprintf("Initial DOM Content: %q", dom), nil)
+		}
+		domCancel()
 
-	// Guard against an empty initial screenshot buffer. chromedp can
-	// occasionally return zero bytes on a freshly-created target before the
-	// renderer is fully ready. Appending an empty InlineData blob causes the
-	// Vertex API to reject the request with:
-	//   400: parts[1].data: required oneof field 'data' must have one initialized field
-	// Retry once; if still empty, omit the screenshot part (the model can
-	// still proceed from the text prompt and recover via the first navigate).
-	if len(buf) == 0 {
-		emit(EventLog, "Initial screenshot empty; retrying capture...", nil)
-		if retryBuf, retryErr := captureInitialScreenshot(ctx, outputDir, emit); retryErr == nil && len(retryBuf) > 0 {
-			buf = retryBuf
+		if len(buf) == 0 {
+			emit(EventLog, "Initial screenshot empty; retrying capture...", nil)
+			if retryBuf, retryErr := captureInitialScreenshot(ctx, outputDir, emit); retryErr == nil && len(retryBuf) > 0 {
+				buf = retryBuf
+			}
+		}
+	} else {
+		obs, err := drv.Observe(ctx, ObserveOptions{IncludeAXT: opts.UseAXT})
+		if err != nil {
+			return fmt.Errorf("initial %s observation failed: %w", drv.Name(), err)
+		}
+		buf = obs.Screenshot
+		initialAXT = obs.AXTreeJSON
+		if obs.Location != "" {
+			finalURL = obs.Location
+			lastURL = obs.Location
+		}
+		if obs.Width > 0 && obs.Height > 0 {
+			vpWidth, vpHeight = obs.Width, obs.Height
+		}
+		if len(buf) > 0 {
+			_ = os.WriteFile(filepath.Join(outputDir, "initial.png"), buf, 0644)
 		}
 	}
+
 	if len(buf) > 0 {
 		lastScreenshot = buf
 		history[0].Parts = append(history[0].Parts, &genai.Part{
@@ -717,21 +777,26 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 	// Capture initial AXTree
 	if opts.UseAXT {
-		axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight)
-		if err == nil {
-			if b, err := json.Marshal(axTree); err == nil {
-				lastAXT = string(b)
-				history[0].Parts = append(history[0].Parts, &genai.Part{
-					Text: fmt.Sprintf("Accessibility Tree (Semantic View):\n%s", string(b)),
-				})
+		if chromeDrv != nil {
+			axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight)
+			if err == nil {
+				if b, err := json.Marshal(axTree); err == nil {
+					initialAXT = string(b)
+				}
 			}
+		}
+		if initialAXT != "" {
+			lastAXT = initialAXT
+			history[0].Parts = append(history[0].Parts, &genai.Part{
+				Text: fmt.Sprintf("Accessibility Tree (Semantic View):\n%s", initialAXT),
+			})
 		}
 	}
 
 	// Track WebMCP catalog state for zero-overhead manifest injection on WebMCP pages.
 	var lastWebMCPRev int64 = -1
 	var lastWebMCPURL string
-	if opts.UseWebMCP && isAttachingToExistingTab {
+	if chromeDrv != nil && opts.UseWebMCP && isAttachingToExistingTab {
 		if tools, rev, err := DiscoverWebMCPTools(ctx); err == nil {
 			visible := FilterWebMCPTools(tools, opts.WebMCPIncludeDebugging)
 			if manifestText := FormatWebMCPManifest(visible); manifestText != "" {
@@ -850,7 +915,7 @@ turnLoop:
 			}
 			hasToolCalls = true
 			actionName := resolveFunctionCallAction(part.FunctionCall)
-			if !IsToolKnown(actionName) {
+			if !IsActionKnownForDriver(drv, actionName) {
 				hallucinatedName = actionName
 				emit(EventHallucination, fmt.Sprintf("Hallucinated Tool: %s", actionName), part.FunctionCall)
 				log.Printf("Intercepted hallucinated tool call: %s", actionName)
@@ -875,6 +940,7 @@ turnLoop:
 		var turnResponseParts []*genai.Part
 		var turnExtraParts []*genai.Part
 		var turnURL string
+		var turnDesktopAXT string
 		turnHadNavigation := false
 
 		for _, fc := range turnCalls {
@@ -882,7 +948,7 @@ turnLoop:
 			emit(EventAction, fmt.Sprintf("Tool Call: %s", fc.Name), fc.Args)
 
 			ac := classifyAction(actionName)
-			resultMap, execErr := Execute(ctx, fc, vpWidth, vpHeight)
+			resultMap, execErr := drv.Act(ctx, fc)
 			if execErr != nil {
 				log.Printf("Execute error: %v", execErr)
 			}
@@ -920,22 +986,45 @@ turnLoop:
 			}
 
 			// Capture NEW screenshot for the next state.
-			newBuf, shotErr := capturePostActionScreenshot(ctx, i, ac, outputDir, emit, opts.DebugScreenshots)
-			if shotErr != nil {
-				emit(EventError, "Failed to capture post-action screenshot", shotErr)
+			var newBuf []byte
+			var postDom string
+			if chromeDrv != nil {
+				var shotErr error
+				newBuf, shotErr = capturePostActionScreenshot(ctx, i, ac, outputDir, emit, opts.DebugScreenshots)
+				if shotErr != nil {
+					emit(EventError, "Failed to capture post-action screenshot", shotErr)
+				}
+				evalCtx, evalCancel := context.WithTimeout(ctx, 5*time.Second)
+				if dom, err := chromedp.Run(evalCtx, chromedp.Evaluate[string]("document.body ? document.body.innerText.substring(0, 500) : 'NO BODY'")); err == nil {
+					postDom = dom
+					emit(EventLog, fmt.Sprintf("Post-Action DOM Content: %q", postDom), nil)
+				}
+				evalCancel()
+			} else {
+				obs, obsErr := drv.Observe(ctx, ObserveOptions{IncludeAXT: opts.UseAXT})
+				if obsErr != nil {
+					emit(EventError, "Failed to observe post-action desktop state", obsErr)
+				} else {
+					newBuf = obs.Screenshot
+					if len(newBuf) > 0 {
+						_ = os.WriteFile(filepath.Join(outputDir, fmt.Sprintf("turn_%d_post.png", i+1)), newBuf, 0644)
+					}
+					if obs.Location != "" {
+						turnURL = obs.Location
+						lastURL = obs.Location
+					}
+					if obs.AXTreeJSON != "" {
+						turnDesktopAXT = obs.AXTreeJSON
+						postDom = truncateText(obs.AXTreeJSON, 300)
+					}
+					if obs.Width > 0 && obs.Height > 0 {
+						vpWidth, vpHeight = obs.Width, obs.Height
+					}
+				}
 			}
 			if len(newBuf) > 0 {
 				lastScreenshot = newBuf
 			}
-
-			// Debug DOM content
-			var postDom string
-			evalCtx, evalCancel := context.WithTimeout(ctx, 5*time.Second)
-			if dom, err := chromedp.Run(evalCtx, chromedp.Evaluate[string]("document.body ? document.body.innerText.substring(0, 500) : 'NO BODY'")); err == nil {
-				postDom = dom
-				emit(EventLog, fmt.Sprintf("Post-Action DOM Content: %q", postDom), nil)
-			}
-			evalCancel()
 
 			if resultMap == nil {
 				resultMap = make(map[string]any)
@@ -988,22 +1077,30 @@ turnLoop:
 		if len(turnResponseParts) > 0 {
 			// --- hyt.4: Conditional AXTree (once per turn) ---
 			if opts.UseAXT && !turnHadNavigation {
-				axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight)
-				if err == nil {
-					if b, err := json.Marshal(axTree); err == nil {
-						lastAXT = string(b)
-						emit(EventLog, "AXTree captured for this interaction turn", nil)
-						turnExtraParts = append(turnExtraParts, &genai.Part{
-							Text: fmt.Sprintf("Accessibility Tree (Semantic View):\n%s", string(b)),
-						})
+				if chromeDrv != nil {
+					axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight)
+					if err == nil {
+						if b, err := json.Marshal(axTree); err == nil {
+							lastAXT = string(b)
+							emit(EventLog, "AXTree captured for this interaction turn", nil)
+							turnExtraParts = append(turnExtraParts, &genai.Part{
+								Text: fmt.Sprintf("Accessibility Tree (Semantic View):\n%s", string(b)),
+							})
+						}
 					}
+				} else if turnDesktopAXT != "" {
+					lastAXT = turnDesktopAXT
+					emit(EventLog, "Desktop AXTree captured for this interaction turn", nil)
+					turnExtraParts = append(turnExtraParts, &genai.Part{
+						Text: fmt.Sprintf("Accessibility Tree (Semantic View):\n%s", turnDesktopAXT),
+					})
 				}
 			} else if opts.UseAXT {
 				emit(EventLog, "AXTree skipped (post-navigation turn — model has fresh screenshot)", nil)
 			}
 
 			// --- ubz.4: Automatic WebMCP manifest observation (once per turn) ---
-			if opts.UseWebMCP {
+			if chromeDrv != nil && opts.UseWebMCP {
 				shouldProbe := turnHadNavigation || (turnURL != "" && turnURL != lastWebMCPURL)
 				if !shouldProbe {
 					if rev, _, stateErr := WebMCPState(ctx); stateErr == nil && rev > lastWebMCPRev && lastWebMCPRev >= 0 {
@@ -1069,18 +1166,29 @@ turnLoop:
 
 	if len(opts.VerifyOutcomes) > 0 {
 		if goalAchieved {
-			// Refresh final URL and AXT with bounded read-only probes so Layer 3
-			// sees the exact terminal page state even if --axt was false or the
-			// last action was a navigation.
-			urlCtx, urlCancel := context.WithTimeout(ctx, 5*time.Second)
-			if u, err := chromedp.Run(urlCtx, chromedp.Location()); err == nil && u != "" {
-				lastURL = u
-			}
-			urlCancel()
+			// Refresh final URL/location and AXT with bounded read-only probes so
+			// Layer 3 sees the exact terminal state even if --axt was false.
+			if chromeDrv != nil {
+				urlCtx, urlCancel := context.WithTimeout(ctx, 5*time.Second)
+				if u, err := chromedp.Run(urlCtx, chromedp.Location()); err == nil && u != "" {
+					lastURL = u
+				}
+				urlCancel()
 
-			if axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight); err == nil {
-				if raw, err := json.Marshal(axTree); err == nil {
-					lastAXT = string(raw)
+				if axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight); err == nil {
+					if raw, err := json.Marshal(axTree); err == nil {
+						lastAXT = string(raw)
+					}
+				}
+			} else if obs, err := drv.Observe(ctx, ObserveOptions{IncludeAXT: true}); err == nil {
+				if len(obs.Screenshot) > 0 {
+					lastScreenshot = obs.Screenshot
+				}
+				if obs.Location != "" {
+					lastURL = obs.Location
+				}
+				if obs.AXTreeJSON != "" {
+					lastAXT = obs.AXTreeJSON
 				}
 			}
 

@@ -133,6 +133,9 @@ func initViper() {
 	viper.SetDefault("browser.attach_url", "")
 	viper.SetDefault("browser.tab_id", "")
 	viper.SetDefault("browser.tab_url_match", "")
+	viper.SetDefault("driver.kind", string(computer.DriverChrome))
+	viper.SetDefault("driver.command", "")
+	viper.SetDefault("driver.target_app", "")
 
 	// Config file: ~/.config/riptide/config.yaml
 	viper.SetConfigName(ConfigFileName)

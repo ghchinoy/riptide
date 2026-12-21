@@ -115,6 +115,9 @@ func init() {
 	f.String("attach", "", "CDP endpoint of an already-running Chrome instance to attach to (e.g. http://localhost:9222)")
 	f.String("tab-id", "", "Target ID of a specific open tab to attach to (requires --attach)")
 	f.String("tab-url-match", "", "Substring match to pick an open tab by URL (requires --attach)")
+	f.String("driver", "", "Execution backend: chrome (default) | cua | macos | mcp")
+	f.String("driver-cmd", "", "Custom command to launch an external MCP driver (e.g. '/path/to/riptide-macos-driver mcp')")
+	f.String("target-app", "", "Target desktop app name or bundle ID when using a desktop driver (cua | macos | mcp)")
 	f.StringArray("secret", nil, "Session secret as NAME=VALUE (reference in prompt as {{secret:NAME}}; repeatable)")
 	f.StringArray("secret-file", nil, "Load session secret from file as NAME=/path/to/file (reference as {{secret:NAME}}; repeatable)")
 	f.StringArray("secret-env", nil, "Load session secret from env var as NAME=ENV_VAR or ENV_VAR (reference as {{secret:NAME}}; repeatable)")
@@ -197,6 +200,13 @@ func runSession(cmd *cobra.Command, _ []string) error {
 	attachURL := resolveString("attach", "browser.attach_url")
 	tabID := resolveString("tab-id", "browser.tab_id")
 	tabURLMatch := resolveString("tab-url-match", "browser.tab_url_match")
+	driverKindRaw := resolveString("driver", "driver.kind")
+	driverKind, err := computer.ParseDriverKind(driverKindRaw)
+	if err != nil {
+		return err
+	}
+	driverCmd := resolveString("driver-cmd", "driver.command")
+	targetApp := resolveString("target-app", "driver.target_app")
 
 	secretSpecs, _ := flags.GetStringArray("secret")
 	secretFileSpecs, _ := flags.GetStringArray("secret-file")
@@ -304,6 +314,9 @@ func runSession(cmd *cobra.Command, _ []string) error {
 	}
 
 	opts := computer.RunOptions{
+		DriverKind:               driverKind,
+		DriverCommand:            driverCmd,
+		TargetApp:                targetApp,
 		MakeGif:                  makeGif,
 		MakeVideo:                makeVideo,
 		ShowBrowser:              showBrowser,
