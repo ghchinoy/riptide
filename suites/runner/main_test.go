@@ -16,10 +16,13 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ghchinoy/riptide/pkg/results"
+	"github.com/ghchinoy/riptide/pkg/suite"
 )
 
 func TestLoadManifest_KFZ5(t *testing.T) {
@@ -170,5 +173,58 @@ func TestRenderMarkdownReport(t *testing.T) {
 		if !strings.Contains(md, want) {
 			t.Errorf("renderMarkdownReport(kfz5-gemini-models) missing %q", want)
 		}
+	}
+}
+
+func TestDelegatedToolAssertionsAndJUnitReport(t *testing.T) {
+	parsed := &results.SessionResult{
+		Outcome: results.OutcomeGoalAchieved,
+		Actions: []string{
+			"webmcp_execute_tool map[arguments:map[] name:describe_board]",
+		},
+	}
+
+	ok, reasons := evaluateAssertionsWithSession(ScenarioAsserts{
+		ExpectedOutcomes: []string{"goal_achieved"},
+		RequiredTools:    []string{"webmcp:describe_board"},
+		ForbiddenTools:   []string{"webmcp:clear_board"},
+	}, parsed, nil, nil, "")
+	if !ok {
+		t.Fatalf("expected tool assertions to pass, got reasons: %v", reasons)
+	}
+
+	parsed.Actions = append(parsed.Actions, "webmcp_execute_tool map[arguments:map[] name:clear_board]")
+	ok, reasons = evaluateAssertionsWithSession(ScenarioAsserts{
+		ForbiddenTools: []string{"webmcp:clear_board"},
+	}, parsed, nil, nil, "")
+	if ok || len(reasons) == 0 {
+		t.Fatalf("expected forbidden tool assertion to fail, got ok=%v reasons=%v", ok, reasons)
+	}
+
+	outDir := t.TempDir()
+	junitPath := filepath.Join(outDir, "junit.xml")
+	report := SuiteReport{
+		SuiteName:   "kfz5-gemini-models",
+		GeneratedAt: "2026-12-21T00:00:00Z",
+		Results: []CaseResult{
+			{
+				Model:         "gemini-helium",
+				ThinkingLevel: "LOW",
+				ScenarioID:    "basic_interaction",
+				Passed:        true,
+				Outcome:       results.OutcomeGoalAchieved,
+				WallSeconds:   3.5,
+			},
+		},
+	}
+	if err := writeReportFile(junitPath, &report, suite.WriteJUnitXMLReport); err != nil {
+		t.Fatalf("writeReportFile(junit) failed: %v", err)
+	}
+	raw, err := os.ReadFile(junitPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%q): %v", junitPath, err)
+	}
+	if !strings.Contains(string(raw), "<testsuites") || !strings.Contains(string(raw), "basic_interaction") {
+		t.Errorf("unexpected junit output:\n%s", string(raw))
 	}
 }

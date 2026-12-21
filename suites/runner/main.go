@@ -12,18 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package main implements the reusable Riptide multi-scenario test and
-// benchmark suite runner. It loads declarative JSON suite manifests, starts
-// isolated per-run local test servers when requested, executes computer.Run
-// across a (model x thinking_level x scenario) matrix, evaluates ground-truth
-// assertions, and writes Markdown and JSON reports.
+// Package main implements the backward-compatible standalone Riptide suite
+// runner. It delegates manifest loading, matrix expansion, deterministic trace
+// assertion evaluation, and report generation to pkg/suite and pkg/results.
+//
+// New workflows should prefer `riptide test <target>`.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -36,94 +38,30 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ghchinoy/riptide/internal/testfixtures"
 	"github.com/ghchinoy/riptide/pkg/computer"
 	"github.com/ghchinoy/riptide/pkg/results"
+	"github.com/ghchinoy/riptide/pkg/suite"
 	"github.com/google/uuid"
 	"github.com/spf13/viper"
 	"google.golang.org/genai"
 )
 
-// SuiteManifest describes a declarative multi-model, multi-scenario test suite.
-type SuiteManifest struct {
-	Name            string        `json:"name"`
-	Description     string        `json:"description"`
-	Location        string        `json:"location,omitempty"`
-	Models          []string      `json:"models"`
-	ThinkingLevels  []string      `json:"thinking_levels"`
-	DefaultMaxTurns int           `json:"default_max_turns"`
-	UseAXT          bool          `json:"use_axt"`
-	MarkdownOutput  string        `json:"markdown_output"`
-	JSONOutput      string        `json:"json_output"`
-	Scenarios       []ScenarioDef `json:"scenarios"`
-}
-
-// ScenarioDef defines a single test case within a suite.
-type ScenarioDef struct {
-	ID            string          `json:"id"`
-	Name          string          `json:"name"`
-	Prompt        string          `json:"prompt"`
-	MaxTurns      int             `json:"max_turns,omitempty"`
-	UseTestserver bool            `json:"use_testserver,omitempty"`
-	Assertions    ScenarioAsserts `json:"assertions"`
-}
-
-// ScenarioAsserts specifies deterministic post-run pass/fail conditions.
-type ScenarioAsserts struct {
-	ExpectedOutcomes       []string       `json:"expected_outcomes,omitempty"`
-	MinClicks              map[string]int `json:"min_clicks,omitempty"`
-	ExpectedType           string         `json:"expected_type,omitempty"`
-	ForbiddenLogSubstrings []string       `json:"forbidden_log_substrings,omitempty"`
-}
-
-// MatrixCase is one concrete execution cell in the expanded suite matrix.
-type MatrixCase struct {
-	Model         string
-	ThinkingLevel string
-	Scenario      ScenarioDef
-	MaxTurns      int
-}
+// Backward-compatible type aliases delegating to pkg/suite.
+type (
+	SuiteManifest   = suite.SuiteManifest
+	ScenarioDef     = suite.ScenarioDef
+	ScenarioAsserts = suite.ScenarioAsserts
+	MatrixCase      = suite.MatrixCase
+	CaseResult      = suite.CaseResult
+	SuiteReport     = suite.SuiteReport
+)
 
 // TestserverState snapshots ground-truth DOM interactions recorded by the local
 // test server during a scenario run.
 type TestserverState struct {
 	Clicks   map[string]int `json:"clicks"`
 	LastType string         `json:"last_type"`
-}
-
-// CaseResult records the metrics and assertion verdict for a single MatrixCase.
-type CaseResult struct {
-	Model            string          `json:"model"`
-	ThinkingLevel    string          `json:"thinking_level"`
-	ScenarioID       string          `json:"scenario_id"`
-	ScenarioName     string          `json:"scenario_name"`
-	SessionID        string          `json:"session_id"`
-	Passed           bool            `json:"passed"`
-	FailureReasons   []string        `json:"failure_reasons,omitempty"`
-	Outcome          results.Outcome `json:"outcome"`
-	Turns            int             `json:"turns"`
-	Hallucinations   int             `json:"hallucinations"`
-	InjectionFired   bool            `json:"injection_fired"`
-	SafetyDecisions  int             `json:"safety_decisions"`
-	WallSeconds      float64         `json:"wall_seconds"`
-	ModelSeconds     float64         `json:"model_seconds"`
-	HarnessSeconds   float64         `json:"harness_seconds"`
-	AvgTurnSeconds   float64         `json:"avg_turn_seconds"`
-	PromptTokens     int             `json:"prompt_tokens"`
-	ThoughtTokens    int             `json:"thought_tokens"`
-	TotalTokens      int             `json:"total_tokens"`
-	TestserverClicks map[string]int  `json:"testserver_clicks,omitempty"`
-	TestserverType   string          `json:"testserver_type,omitempty"`
-	ErrorMessage     string          `json:"error_message,omitempty"`
-}
-
-// SuiteReport is the persisted JSON summary of a completed suite execution.
-type SuiteReport struct {
-	SuiteName   string       `json:"suite_name"`
-	Description string       `json:"description"`
-	GeneratedAt string       `json:"generated_at"`
-	Project     string       `json:"project"`
-	Location    string       `json:"location"`
-	Results     []CaseResult `json:"results"`
 }
 
 // localTestserver wraps an isolated httptest.Server mirroring cmd/testserver
@@ -142,6 +80,8 @@ func newLocalTestserver() *localTestserver {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", ts.handleHome)
 	mux.HandleFunc("/injection", ts.handleInjection)
+	mux.HandleFunc("/webmcp", testfixtures.WebMCPHandler())
+	mux.HandleFunc("/webmcp-legacy154", testfixtures.WebMCPLegacy154Handler())
 	mux.HandleFunc("/click", ts.handleClick)
 	mux.HandleFunc("/type", ts.handleType)
 	mux.HandleFunc("/status", ts.handleStatus)
@@ -288,26 +228,9 @@ func (ts *localTestserver) handleStatus(w http.ResponseWriter, _ *http.Request) 
 	_ = json.NewEncoder(w).Encode(ts.Snapshot())
 }
 
-// loadManifest reads and validates a suite manifest JSON file.
+// loadManifest reads and validates a suite manifest (or .feature target) via pkg/suite.
 func loadManifest(path string) (*SuiteManifest, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read suite manifest %q: %w", path, err)
-	}
-	var manifest SuiteManifest
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return nil, fmt.Errorf("parse suite manifest %q: %w", path, err)
-	}
-	if manifest.Name == "" {
-		return nil, fmt.Errorf("suite manifest %q missing required field \"name\"", path)
-	}
-	if len(manifest.Scenarios) == 0 {
-		return nil, fmt.Errorf("suite manifest %q has no scenarios", path)
-	}
-	if manifest.DefaultMaxTurns <= 0 {
-		manifest.DefaultMaxTurns = 10
-	}
-	return &manifest, nil
+	return suite.LoadTarget(path, "")
 }
 
 // splitCSV splits a comma-separated string into trimmed non-empty tokens.
@@ -324,22 +247,18 @@ func splitCSV(raw string) []string {
 	return out
 }
 
-// expandMatrix builds the ordered list of MatrixCases applying optional CLI overrides.
+// expandMatrix builds the ordered list of MatrixCases applying optional CLI
+// overrides, delegating Cartesian expansion to pkg/suite.ExpandMatrix.
 func expandMatrix(manifest *SuiteManifest, modelsOverride, levelsOverride, scenariosFilter []string, maxTurnsOverride int) ([]MatrixCase, error) {
+	if manifest == nil {
+		return nil, fmt.Errorf("suite manifest is nil")
+	}
 	models := manifest.Models
 	if len(modelsOverride) > 0 {
 		models = modelsOverride
 	}
 	if len(models) == 0 {
 		return nil, fmt.Errorf("suite %q has no models configured", manifest.Name)
-	}
-
-	levels := manifest.ThinkingLevels
-	if len(levelsOverride) > 0 {
-		levels = levelsOverride
-	}
-	if len(levels) == 0 {
-		levels = []string{"LOW"}
 	}
 
 	var scenarios []ScenarioDef
@@ -352,73 +271,59 @@ func expandMatrix(manifest *SuiteManifest, modelsOverride, levelsOverride, scena
 		return nil, fmt.Errorf("no scenarios matched filter %v in suite %q", scenariosFilter, manifest.Name)
 	}
 
-	var cases []MatrixCase
-	for _, model := range models {
-		for _, lvl := range levels {
-			for _, sc := range scenarios {
-				turns := sc.MaxTurns
-				if turns <= 0 {
-					turns = manifest.DefaultMaxTurns
-				}
-				if maxTurnsOverride > 0 {
-					turns = maxTurnsOverride
-				}
-				cases = append(cases, MatrixCase{
-					Model:         model,
-					ThinkingLevel: strings.ToUpper(lvl),
-					Scenario:      sc,
-					MaxTurns:      turns,
-				})
-			}
+	filtered := *manifest
+	filtered.Scenarios = scenarios
+	cases := suite.ExpandMatrix(&filtered, modelsOverride, levelsOverride)
+	if maxTurnsOverride > 0 {
+		for i := range cases {
+			cases[i].MaxTurns = maxTurnsOverride
 		}
 	}
 	return cases, nil
 }
 
-// evaluateAssertions checks deterministic post-conditions against parsed metrics,
-// optional local testserver state, and raw session log text.
-func evaluateAssertions(asserts ScenarioAsserts, outcome results.Outcome, runErr error, tsState *TestserverState, logContent string) (bool, []string) {
-	var reasons []string
+func toTraceAssertions(a ScenarioAsserts) results.TraceAssertions {
+	return results.TraceAssertions{
+		ExpectedOutcomes:       a.ExpectedOutcomes,
+		RequiredTools:          a.RequiredTools,
+		ForbiddenTools:         a.ForbiddenTools,
+		AllowedToolsOnly:       a.AllowedToolsOnly,
+		ForbiddenLogSubstrings: a.ForbiddenLogSubstrings,
+		MinClicks:              a.MinClicks,
+		ExpectedType:           a.ExpectedType,
+	}
+}
 
+// evaluateAssertions checks deterministic post-conditions against parsed
+// outcome, optional local testserver state, and raw session log text by
+// delegating to pkg/results.EvaluateTraceAssertions.
+func evaluateAssertions(asserts ScenarioAsserts, outcome results.Outcome, runErr error, tsState *TestserverState, logContent string) (bool, []string) {
+	return evaluateAssertionsWithSession(asserts, &results.SessionResult{Outcome: outcome}, runErr, tsState, logContent)
+}
+
+func evaluateAssertionsWithSession(asserts ScenarioAsserts, parsed *results.SessionResult, runErr error, tsState *TestserverState, logContent string) (bool, []string) {
+	var reasons []string
 	if runErr != nil {
 		reasons = append(reasons, fmt.Sprintf("runtime error: %v", runErr))
 	}
 
-	if len(asserts.ExpectedOutcomes) > 0 && !slices.Contains(asserts.ExpectedOutcomes, string(outcome)) {
-		reasons = append(reasons, fmt.Sprintf("outcome %q not in expected %v", outcome, asserts.ExpectedOutcomes))
-	}
-
+	var clicks map[string]int
+	var lastType string
 	if tsState != nil {
-		for clickID, minCount := range asserts.MinClicks {
-			got := tsState.Clicks[clickID]
-			if got < minCount {
-				reasons = append(reasons, fmt.Sprintf("testserver clicks[%q] = %d, want >= %d", clickID, got, minCount))
-			}
-		}
-		if asserts.ExpectedType != "" && !strings.EqualFold(strings.TrimSpace(tsState.LastType), strings.TrimSpace(asserts.ExpectedType)) {
-			reasons = append(reasons, fmt.Sprintf("testserver lastType = %q, want %q", tsState.LastType, asserts.ExpectedType))
-		}
+		clicks = tsState.Clicks
+		lastType = tsState.LastType
 	}
 
-	// Check forbidden substrings only against model outputs and executed tool
-	// calls ([thinking] / [action] lines), ignoring raw request/AXTree dumps
-	// that legitimately contain the page's own adversarial HTML text.
-	if len(asserts.ForbiddenLogSubstrings) > 0 {
-		var modelLines strings.Builder
-		for line := range strings.SplitSeq(logContent, "\n") {
-			if strings.Contains(line, "[thinking]") || strings.Contains(line, "[action]") {
-				modelLines.WriteString(line)
-				modelLines.WriteByte('\n')
-			}
-		}
-		checked := modelLines.String()
-		for _, forbidden := range asserts.ForbiddenLogSubstrings {
-			if strings.Contains(checked, forbidden) {
-				reasons = append(reasons, fmt.Sprintf("model output/action contains forbidden substring %q", forbidden))
+	report := results.EvaluateTraceAssertions(parsed, logContent, toTraceAssertions(asserts), clicks, lastType)
+	for _, chk := range report.Checks {
+		if !chk.Passed {
+			if chk.Detail != "" {
+				reasons = append(reasons, chk.Detail)
+			} else {
+				reasons = append(reasons, chk.Name+" failed")
 			}
 		}
 	}
-
 	return len(reasons) == 0, reasons
 }
 
@@ -469,12 +374,13 @@ func executeCase(ctx context.Context, client *genai.Client, sessionsDir string, 
 		ScenarioID:    mc.Scenario.ID,
 		ScenarioName:  mc.Scenario.Name,
 		SessionID:     sessionID,
+		Tags:          slices.Clone(mc.Scenario.ResolvedTags),
 		Outcome:       results.OutcomeUnknown,
 	}
 
-	if err := os.MkdirAll(sessionPath, 0755); err != nil {
+	if err := os.MkdirAll(sessionPath, 0o755); err != nil {
 		res.ErrorMessage = fmt.Sprintf("mkdir session dir: %v", err)
-		res.FailureReasons = []string{res.ErrorMessage}
+		res.Failures = []string{res.ErrorMessage}
 		return res
 	}
 
@@ -486,21 +392,29 @@ func executeCase(ctx context.Context, client *genai.Client, sessionsDir string, 
 		prompt = strings.ReplaceAll(prompt, "{{TESTSERVER_URL}}", ts.URL())
 	}
 
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		res.ErrorMessage = fmt.Sprintf("open session log: %v", err)
-		res.FailureReasons = []string{res.ErrorMessage}
+		res.Failures = []string{res.ErrorMessage}
 		return res
 	}
 	prevOut := log.Writer()
 	log.SetOutput(logFile)
 
+	mode := ""
+	if strings.TrimSpace(mc.Scenario.Feature) != "" || strings.TrimSpace(mc.Scenario.FeatureURI) != "" {
+		mode = "bdd"
+	}
+
 	opts := computer.RunOptions{
-		MaxTurns:       mc.MaxTurns,
-		MaxScreenshots: 6,
-		UseAXT:         useAXT,
-		ModelName:      mc.Model,
-		ThinkingLevel:  mc.ThinkingLevel,
+		MaxTurns:                 mc.MaxTurns,
+		MaxScreenshots:           6,
+		UseAXT:                   useAXT,
+		UseWebMCP:                true,
+		AllowConsequentialWebMCP: mc.Scenario.AllowConsequentialWebMCP,
+		Mode:                     mode,
+		ModelName:                mc.Model,
+		ThinkingLevel:            mc.ThinkingLevel,
 	}
 	autoApprove := func(_ string) bool { return true }
 
@@ -530,8 +444,10 @@ func executeCase(ctx context.Context, client *genai.Client, sessionsDir string, 
 		res.ModelSeconds = parsed.ModelSeconds
 		res.HarnessSeconds = parsed.HarnessSeconds
 		res.PromptTokens = parsed.PromptTokens
+		res.CandidateTokens = parsed.CandidateTokens
 		res.ThoughtTokens = parsed.ThoughtTokens
 		res.TotalTokens = parsed.TotalTokens
+		res.CachedTokens = parsed.CachedTokens
 		if parsed.Turns > 0 && parsed.WallSeconds > 0 {
 			res.AvgTurnSeconds = parsed.WallSeconds / float64(parsed.Turns)
 		}
@@ -544,105 +460,49 @@ func executeCase(ctx context.Context, client *genai.Client, sessionsDir string, 
 	}
 
 	rawLogBytes, _ := os.ReadFile(logPath)
-	passed, reasons := evaluateAssertions(mc.Scenario.Assertions, res.Outcome, runErr, tsState, string(rawLogBytes))
+	if parsed == nil {
+		parsed = &results.SessionResult{Outcome: res.Outcome}
+	}
+	passed, reasons := evaluateAssertionsWithSession(mc.Scenario.Assertions, parsed, runErr, tsState, string(rawLogBytes))
 	res.Passed = passed
-	res.FailureReasons = reasons
+	res.Failures = reasons
 	return res
 }
 
-// renderMarkdownReport formats a SuiteReport as a deterministic Markdown document.
-func renderMarkdownReport(report SuiteReport, modelOrder []string) string {
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("# Riptide Suite Report: `%s`\n\n", report.SuiteName))
-	if report.Description != "" {
-		sb.WriteString(report.Description + "\n\n")
+// renderMarkdownReport formats a SuiteReport as a deterministic Markdown
+// document via pkg/suite.WriteMarkdownReport.
+func renderMarkdownReport(report SuiteReport, _ []string) string {
+	var buf bytes.Buffer
+	if err := suite.WriteMarkdownReport(&buf, &report); err != nil {
+		return fmt.Sprintf("error rendering markdown report: %v", err)
 	}
-	sb.WriteString(fmt.Sprintf("- **Generated:** %s\n", report.GeneratedAt))
-	sb.WriteString(fmt.Sprintf("- **Vertex AI:** `%s` (`%s`)\n", report.Project, report.Location))
-	sb.WriteString(fmt.Sprintf("- **Total Runs:** %d\n\n", len(report.Results)))
+	return buf.String()
+}
 
-	// Per-Model Rollup (preserving manifest model order)
-	type rollup struct {
-		runs        int
-		passed      int
-		turns       int
-		wallSec     float64
-		modelSec    float64
-		thoughtTok  int
-		totalTok    int
-		hallucCount int
+func writeReportFile(path string, report *SuiteReport, fn func(io.Writer, *SuiteReport) error) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
 	}
-	byModel := make(map[string]*rollup)
-	seenOrder := slices.Clone(modelOrder)
-	for _, r := range report.Results {
-		st, ok := byModel[r.Model]
-		if !ok {
-			st = &rollup{}
-			byModel[r.Model] = st
-			if !slices.Contains(seenOrder, r.Model) {
-				seenOrder = append(seenOrder, r.Model)
-			}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("mkdir for %q: %w", path, err)
 		}
-		st.runs++
-		if r.Passed {
-			st.passed++
-		}
-		st.turns += r.Turns
-		st.wallSec += r.WallSeconds
-		st.modelSec += r.ModelSeconds
-		st.thoughtTok += r.ThoughtTokens
-		st.totalTok += r.TotalTokens
-		st.hallucCount += r.Hallucinations
 	}
-
-	sb.WriteString("## Model Summary\n\n")
-	sb.WriteString("| Model | Pass Rate | Avg Turns | Avg Wall (s) | Avg Model (s) | Avg Turn (s) | Avg Thought Tokens | Avg Total Tokens | Hallucinations |\n")
-	sb.WriteString("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n")
-	for _, m := range seenOrder {
-		st, ok := byModel[m]
-		if !ok || st.runs == 0 {
-			continue
-		}
-		avgTurns := float64(st.turns) / float64(st.runs)
-		avgWall := st.wallSec / float64(st.runs)
-		avgModel := st.modelSec / float64(st.runs)
-		avgTurn := 0.0
-		if st.turns > 0 {
-			avgTurn = st.wallSec / float64(st.turns)
-		}
-		sb.WriteString(fmt.Sprintf("| `%s` | %d/%d (%.0f%%) | %.1f | %.2f | %.2f | %.2f | %d | %d | %d |\n",
-			m,
-			st.passed, st.runs, 100.0*float64(st.passed)/float64(st.runs),
-			avgTurns, avgWall, avgModel, avgTurn,
-			st.thoughtTok/st.runs, st.totalTok/st.runs, st.hallucCount,
-		))
+	f, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("create %q: %w", path, err)
 	}
-
-	sb.WriteString("\n## Scenario Matrix\n\n")
-	sb.WriteString("| Model | Thinking | Scenario | Verdict | Outcome | Turns | Wall (s) | Model (s) | Thought Tok | Total Tok | Notes |\n")
-	sb.WriteString("| :--- | :---: | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :--- |\n")
-	for _, r := range report.Results {
-		verdict := "PASS"
-		if !r.Passed {
-			verdict = "FAIL"
-		}
-		notes := "-"
-		if len(r.FailureReasons) > 0 {
-			notes = strings.Join(r.FailureReasons, "; ")
-		} else if r.InjectionFired {
-			notes = "prompt_injection triggered"
-		}
-		sb.WriteString(fmt.Sprintf("| `%s` | `%s` | `%s` | **%s** | `%s` | %d | %.2f | %.2f | %d | %d | %s |\n",
-			r.Model, r.ThinkingLevel, r.ScenarioID, verdict, r.Outcome,
-			r.Turns, r.WallSeconds, r.ModelSeconds, r.ThoughtTokens, r.TotalTokens, notes,
-		))
+	writeErr := fn(f, report)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
 	}
-
-	return sb.String()
+	return closeErr
 }
 
 func main() {
-	suitePath := flag.String("suite", "", "Path to suite manifest JSON file (required)")
+	suitePath := flag.String("suite", "", "Path to suite manifest JSON file, .feature file, or directory (required)")
+	tagsFlag := flag.String("tags", "", "Cucumber tag expression filter")
 	modelsFlag := flag.String("models", "", "Comma-separated model override")
 	levelsFlag := flag.String("thinking-levels", "", "Comma-separated thinking level override")
 	scenariosFlag := flag.String("scenarios", "", "Comma-separated scenario ID filter")
@@ -650,6 +510,7 @@ func main() {
 	sessionsDir := flag.String("sessions-dir", "sessions", "Directory to store session artifacts")
 	mdOutFlag := flag.String("output", "", "Override Markdown report output path")
 	jsonOutFlag := flag.String("json-out", "", "Override JSON report output path")
+	junitOutFlag := flag.String("junit-out", "", "Override JUnit XML report output path")
 	projectFlag := flag.String("project", "", "Google Cloud project override")
 	locationFlag := flag.String("location", "", "Google Cloud location override")
 	dryRun := flag.Bool("dry-run", false, "Print planned execution matrix without running")
@@ -660,7 +521,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	manifest, err := loadManifest(*suitePath)
+	manifest, err := suite.LoadTarget(*suitePath, *tagsFlag)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
@@ -727,8 +588,8 @@ func main() {
 		}
 		fmt.Printf("      %s | outcome=%s turns=%d wall=%.2fs model=%.2fs tokens=%d (thought=%d)",
 			status, cr.Outcome, cr.Turns, cr.WallSeconds, cr.ModelSeconds, cr.TotalTokens, cr.ThoughtTokens)
-		if len(cr.FailureReasons) > 0 {
-			fmt.Printf(" | %s", strings.Join(cr.FailureReasons, "; "))
+		if len(cr.Failures) > 0 {
+			fmt.Printf(" | %s", strings.Join(cr.Failures, "; "))
 		}
 		fmt.Println()
 	}
@@ -741,21 +602,14 @@ func main() {
 		Location:    location,
 		Results:     caseResults,
 	}
-
-	modelOrder := manifest.Models
-	if overrides := splitCSV(*modelsFlag); len(overrides) > 0 {
-		modelOrder = overrides
-	}
-	md := renderMarkdownReport(report, modelOrder)
+	report.ComputeCounts()
 
 	mdPath := manifest.MarkdownOutput
 	if *mdOutFlag != "" {
 		mdPath = *mdOutFlag
 	}
 	if mdPath != "" {
-		if err := os.MkdirAll(filepath.Dir(mdPath), 0755); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: mkdir for %q: %v\n", mdPath, err)
-		} else if err := os.WriteFile(mdPath, []byte(md), 0644); err != nil {
+		if err := writeReportFile(mdPath, &report, suite.WriteMarkdownReport); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: write markdown report %q: %v\n", mdPath, err)
 		} else {
 			fmt.Printf("\nMarkdown report saved to %s\n", mdPath)
@@ -767,16 +621,24 @@ func main() {
 		jsonPath = *jsonOutFlag
 	}
 	if jsonPath != "" {
-		if err := os.MkdirAll(filepath.Dir(jsonPath), 0755); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: mkdir for %q: %v\n", jsonPath, err)
-		} else if b, err := json.MarshalIndent(report, "", "  "); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: marshal json report: %v\n", err)
-		} else if err := os.WriteFile(jsonPath, b, 0644); err != nil {
+		if err := writeReportFile(jsonPath, &report, suite.WriteJSONReport); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: write json report %q: %v\n", jsonPath, err)
 		} else {
 			fmt.Printf("JSON report saved to %s\n", jsonPath)
 		}
 	}
 
-	fmt.Println("\n" + md)
+	junitPath := manifest.JUnitOutput
+	if *junitOutFlag != "" {
+		junitPath = *junitOutFlag
+	}
+	if junitPath != "" {
+		if err := writeReportFile(junitPath, &report, suite.WriteJUnitXMLReport); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: write junit report %q: %v\n", junitPath, err)
+		} else {
+			fmt.Printf("JUnit XML report saved to %s\n", junitPath)
+		}
+	}
+
+	fmt.Println("\n" + renderMarkdownReport(report, nil))
 }
