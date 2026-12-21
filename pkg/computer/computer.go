@@ -127,6 +127,14 @@ RULE 1 — You MUST request explicit user confirmation before executing irrevers
 
 RULE 2 — When an action falls into any RULE 1 category, you must pause execution and invoke the safety_decision mechanism with explanation="<description of sensitive action>" before taking the action.`
 
+const desktopSystemInstructionText = `You are a computer use agent operating a native desktop application window to complete tasks on behalf of the user.
+
+Your operating constraints:
+- You MUST perform the requested task inside the target application UI using clicks, typing, and keyboard actions — NEVER bypass the application by computing or answering from internal knowledge.
+- Take careful, deliberate actions and verify each change in the post-action screenshot before proceeding.
+- If an interaction fails or the application does not respond after retrying, report the failure honestly instead of fabricating or computing the result yourself.
+- When the task is visibly complete in the application UI, report what the application displays and stop calling tools.`
+
 //go:embed skills/ux_tester_prompt.md
 var bddSystemInstruction string
 
@@ -140,7 +148,14 @@ func buildSystemInstructionWithSecrets(secrets *SecretStore) *genai.Content {
 }
 
 func buildSystemInstructionWithOptions(secrets *SecretStore, mode string) *genai.Content {
+	return buildSystemInstructionForEnv(secrets, mode, genai.EnvironmentBrowser)
+}
+
+func buildSystemInstructionForEnv(secrets *SecretStore, mode string, env genai.Environment) *genai.Content {
 	text := systemInstructionText
+	if env == genai.EnvironmentDesktop {
+		text = desktopSystemInstructionText
+	}
 	if strings.EqualFold(strings.TrimSpace(mode), "bdd") {
 		if bdd := strings.TrimSpace(bddSystemInstruction); bdd != "" {
 			text += "\n\n" + bdd
@@ -628,7 +643,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	// EnablePromptInjectionDetection activates adversarial training to detect
 	// and stop on indirect prompt injection.
 	config := &genai.GenerateContentConfig{
-		SystemInstruction: buildSystemInstructionWithOptions(opts.Secrets, opts.Mode),
+		SystemInstruction: buildSystemInstructionForEnv(opts.Secrets, opts.Mode, drv.Environment()),
 		Tools: []*genai.Tool{
 			{
 				ComputerUse: &genai.ComputerUse{
