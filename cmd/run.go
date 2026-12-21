@@ -17,6 +17,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -116,6 +117,8 @@ func init() {
 	f.StringArray("secret", nil, "Session secret as NAME=VALUE (reference in prompt as {{secret:NAME}}; repeatable)")
 	f.StringArray("secret-file", nil, "Load session secret from file as NAME=/path/to/file (reference as {{secret:NAME}}; repeatable)")
 	f.StringArray("secret-env", nil, "Load session secret from env var as NAME=ENV_VAR or ENV_VAR (reference as {{secret:NAME}}; repeatable)")
+	f.Bool("invariants", false, "Enable Layer 1 continuous CDP invariants (default: true with --feature, false with --prompt)")
+	f.Bool("verify", true, "Enable Layer 3 read-only Then step verification when running --feature (ignored if no Then steps)")
 }
 
 func runSession(cmd *cobra.Command, _ []string) error {
@@ -222,10 +225,19 @@ func runSession(cmd *cobra.Command, _ []string) error {
 
 	warnIfLegacyComputerUseModel(modelName)
 
-	// Respect RIPTIDE_NO_TUI for AX/headless mode.
-	if os.Getenv("RIPTIDE_NO_TUI") != "" {
+	// Respect RIPTIDE_NO_TUI and --json for AX/headless mode.
+	useJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
+	if os.Getenv("RIPTIDE_NO_TUI") != "" || useJSON {
 		useTUI = false
 	}
+
+	invariantsFlag, _ := flags.GetBool("invariants")
+	verifyFlag, _ := flags.GetBool("verify")
+	invCfg, verifyOutcomes := resolveVerificationOptions(
+		selectedScenario,
+		invariantsFlag, flags.Changed("invariants"),
+		verifyFlag,
+	)
 
 	// Build User-Agent.
 	ua := viper.GetString("session.user_agent")
@@ -277,7 +289,7 @@ func runSession(cmd *cobra.Command, _ []string) error {
 	defer func() { _ = logFile.Close() }()
 
 	var logOut io.Writer = logFile
-	if !useTUI {
+	if !useTUI && !useJSON {
 		logOut = io.MultiWriter(os.Stdout, logFile)
 	}
 	log.SetOutput(secretStore.RedactingWriter(logOut))
@@ -305,12 +317,170 @@ func runSession(cmd *cobra.Command, _ []string) error {
 		TabID:                    tabID,
 		TabURLMatch:              tabURLMatch,
 		Secrets:                  secretStore,
+		Invariants:               invCfg,
+		VerifyOutcomes:           verifyOutcomes,
 	}
 
+	var runErr error
 	if !useTUI {
-		return runHeadless(ctx, client, sessionsDir, sessionID, prompt, serve, opts)
+		runErr = runHeadless(ctx, client, sessionsDir, sessionID, prompt, serve, useJSON, opts)
+	} else {
+		runErr = runTUI(ctx, client, sessionsDir, sessionID, prompt, quitOnExit, highContrast, serve, opts)
 	}
-	return runTUI(ctx, client, sessionsDir, sessionID, prompt, quitOnExit, highContrast, serve, opts)
+	if runErr != nil {
+		return runErr
+	}
+
+	if opts.Invariants != nil || len(opts.VerifyOutcomes) > 0 {
+		sv, err := computer.ReadSessionVerification(sessionPath)
+		if err != nil {
+			if ctx.Err() != nil && errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("failed to read session verification: %w", err)
+		}
+		if err := writeVerificationOutput(os.Stdout, sv, useJSON); err != nil {
+			return err
+		}
+		if !sv.Passed {
+			return fmt.Errorf("verification failed (see %s)", filepath.Join(sessionPath, computer.VerificationFileName))
+		}
+	}
+	return nil
+}
+
+// resolveVerificationOptions determines whether Layer 1 invariants and Layer 3
+// Then verification are enabled for a `riptide run` invocation.
+//
+// Invariants default to true when running --feature (selectedScenario != nil)
+// and false for raw --prompt unless --invariants was explicitly passed.
+// VerifyOutcomes is populated with selectedScenario.OutcomeSteps() when
+// selectedScenario != nil and --verify is true (ignored when there are no Then
+// steps).
+func resolveVerificationOptions(
+	selectedScenario *gherkin.Scenario,
+	invariantsFlag bool, invariantsChanged bool,
+	verifyFlag bool,
+) (*computer.InvariantConfig, []gherkin.Step) {
+	enableInvariants := invariantsFlag
+	if !invariantsChanged {
+		enableInvariants = selectedScenario != nil
+	}
+
+	var invCfg *computer.InvariantConfig
+	if enableInvariants {
+		cfg := computer.DefaultInvariantConfig()
+		invCfg = &cfg
+	}
+
+	var verifyOutcomes []gherkin.Step
+	if selectedScenario != nil && verifyFlag {
+		if outcomes := selectedScenario.OutcomeSteps(); len(outcomes) > 0 {
+			verifyOutcomes = outcomes
+		}
+	}
+
+	return invCfg, verifyOutcomes
+}
+
+func writeVerificationOutput(w io.Writer, sv *computer.SessionVerification, useJSON bool) error {
+	if sv == nil {
+		return nil
+	}
+	if useJSON {
+		data, err := json.MarshalIndent(sv, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal verification JSON: %w", err)
+		}
+		_, err = fmt.Fprintln(w, string(data))
+		return err
+	}
+	_, err := fmt.Fprint(w, formatVerificationSummary(sv))
+	return err
+}
+
+// formatVerificationSummary renders a human-readable summary of Layer 1
+// invariant results and Layer 3 Then step verdicts.
+func formatVerificationSummary(sv *computer.SessionVerification) string {
+	if sv == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n")
+	b.WriteString(separator(60))
+	b.WriteString("\n")
+	if sv.Passed {
+		fmt.Fprintf(&b, "%s %s\n", header("Verification Verdict:"), stylePass.Render("PASS"))
+	} else {
+		fmt.Fprintf(&b, "%s %s\n", header("Verification Verdict:"), styleFail.Render("FAIL"))
+	}
+	if sv.Error != "" {
+		fmt.Fprintf(&b, "  %s %s\n", styleFail.Render("Error:"), sv.Error)
+	}
+
+	if sv.Invariants != nil {
+		inv := sv.Invariants
+		if inv.Passed {
+			fmt.Fprintf(&b, "\n%s %s %s\n",
+				header("Layer 1 — Invariants:"),
+				stylePass.Render("PASS"),
+				muted(fmt.Sprintf("(%d checks run)", inv.ChecksRun)),
+			)
+		} else {
+			fmt.Fprintf(&b, "\n%s %s %s\n",
+				header("Layer 1 — Invariants:"),
+				styleFail.Render("FAIL"),
+				muted(fmt.Sprintf("(%d violation(s), %d checks run)", len(inv.Violations), inv.ChecksRun)),
+			)
+			for _, v := range inv.Violations {
+				loc := ""
+				if v.URL != "" {
+					loc = " [" + v.URL + "]"
+				}
+				fmt.Fprintf(&b, "  %s (turn %d) %s (%s): %s%s\n",
+					styleFail.Render("[FAIL]"), v.Turn, v.Kind, v.Name, v.Message, loc,
+				)
+			}
+		}
+	}
+
+	if sv.Verification != nil {
+		ver := sv.Verification
+		var statusStr string
+		switch {
+		case !ver.Passed:
+			statusStr = styleFail.Render("FAIL")
+		case ver.HasUnverifiable:
+			statusStr = styleWarn.Render("PASS (with unverifiable)")
+		default:
+			statusStr = stylePass.Render("PASS")
+		}
+		fmt.Fprintf(&b, "\n%s %s\n", header("Layer 3 — Then Outcomes:"), statusStr)
+		if ver.Summary != "" {
+			fmt.Fprintf(&b, "  %s %s\n", muted("Summary:"), ver.Summary)
+		}
+		for _, st := range ver.Steps {
+			var badge string
+			switch st.Status {
+			case computer.StepVerdictPass:
+				badge = stylePass.Render("[PASS]")
+			case computer.StepVerdictFail:
+				badge = styleFail.Render("[FAIL]")
+			case computer.StepVerdictUnverifiable:
+				badge = styleWarn.Render("[UNVERIFIABLE]")
+			default:
+				badge = styleFail.Render("[" + strings.ToUpper(string(st.Status)) + "]")
+			}
+			fmt.Fprintf(&b, "  %s %s\n", badge, st.Step)
+			if st.Evidence != "" {
+				fmt.Fprintf(&b, "         %s %s\n", muted("Evidence:"), st.Evidence)
+			}
+		}
+	}
+
+	b.WriteString(separator(60))
+	b.WriteString("\n")
+	return b.String()
 }
 
 // resolveRunPromptAndMode resolves either a raw --prompt or a single Gherkin
@@ -479,10 +649,14 @@ func warnIfLegacyComputerUseModel(modelName string) {
 }
 
 func runHeadless(ctx context.Context, client *genai.Client,
-	sessionsDir, sessionID, prompt string, serve bool,
+	sessionsDir, sessionID, prompt string, serve, useJSON bool,
 	opts computer.RunOptions,
 ) error {
-	fmt.Printf("Starting session: %s\n", styleID.Render(sessionID))
+	if useJSON {
+		fmt.Fprintf(os.Stderr, "Starting session: %s\n", styleID.Render(sessionID))
+	} else {
+		fmt.Printf("Starting session: %s\n", styleID.Render(sessionID))
+	}
 
 	safetyHandler := func(explanation string) bool {
 		fmt.Printf("\n%s %s\n", styleWarn.Render("[SAFETY]"), explanation)
