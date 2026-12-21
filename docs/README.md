@@ -7,6 +7,7 @@
 | [concepts.md](concepts.md) | Agent harness concepts, Riptide component map, technical deep-dive |
 | [tools_reference.md](tools_reference.md) | Complete tool registry reference: Standard, Skill, Patch, Utility categories |
 | [runtime_isolation.md](runtime_isolation.md) | Runtime isolation analysis: Apple Container, Docker, Cloud Run Jobs, GKE Agent Sandbox |
+| [behavioral_testing_adr.md](behavioral_testing_adr.md) | ADR: Behavioral test execution in Riptide — Gherkin BDD vs. Bombadil LTL, verification oracle, single & suite CLI |
 | [thoughts.md](thoughts.md) | Early design notes on local, visible-browser, and distributed deployment modes |
 
 ## Engineering Reference
