@@ -7,7 +7,7 @@
 | [concepts.md](concepts.md) | Agent harness concepts, Riptide component map, technical deep-dive |
 | [tools_reference.md](tools_reference.md) | Complete tool registry reference: Standard, Skill, Patch, Utility categories |
 | [runtime_isolation.md](runtime_isolation.md) | Runtime isolation analysis: Apple Container, Docker, Cloud Run Jobs, GKE Agent Sandbox |
-| [behavioral_testing_adr.md](behavioral_testing_adr.md) | ADR: Behavioral test execution in Riptide — Gherkin BDD vs. Bombadil LTL, verification oracle, single & suite CLI |
+| [behavioral_testing_adr.md](behavioral_testing_adr.md) | ADR (Implemented): Behavioral test execution in Riptide — Gherkin BDD vs. Bombadil LTL, verification oracle, single & suite CLI |
 | [thoughts.md](thoughts.md) | Early design notes on local, visible-browser, and distributed deployment modes |
 
 ## Engineering Reference
@@ -23,6 +23,7 @@
 
 | Document | Description |
 |---|---|
+| [behavioral_testing.md](behavioral_testing.md) | User & CI guide: Gherkin `.feature` authoring, 3-layer verification oracle, `riptide test`, and standalone Bombadil companion track |
 | [test_scenarios.md](test_scenarios.md) | Testserver scenario definitions: infinite scroll, Shadow DOM, CAPTCHA barrier |
 | [validation/tier1_scenarios.md](validation/tier1_scenarios.md) | Tier 1 smoke test scenario specifications |
 | [validation/tier2_configs.md](validation/tier2_configs.md) | Tier 2 harness-vs-bare comparison configuration |
@@ -46,4 +47,4 @@ See [blog/README.md](blog/README.md) for the full series overview and status.
 | [03](blog/post-03-safety.md) | Trust But Verify: Safety Best Practices, Tested | Outline ready; awaiting 69z results |
 | [04](blog/post-04-sandboxing.md) | Sandboxing Browser Agents | Ready to draft |
 | [05](blog/post-05-benchmarking.md) | How Does Your Computer Use Agent Actually Perform? | Future (awaiting riptide-ipo) |
-| [06](blog/post-06-bdd-testing.md) | Riptide as a Testing Agent: Gherkin + Computer Use | Future (awaiting riptide-pi8) |
+| [06](blog/post-06-bdd-testing.md) | Riptide as a Testing Agent: Gherkin + Computer Use | Draft refreshed (riptide-pi8 empirical results; Scout/rewriter deferred) |
