@@ -492,6 +492,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				Secrets:   opts.Secrets,
 			})
 			if err != nil {
+				emit(EventError, fmt.Sprintf("Failed to connect %s desktop driver: %v", kind, err), err)
 				return err
 			}
 			defer func() { _ = mcpDrv.Close() }()
@@ -747,6 +748,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	} else {
 		obs, err := drv.Observe(ctx, ObserveOptions{IncludeAXT: opts.UseAXT})
 		if err != nil {
+			emit(EventError, fmt.Sprintf("Initial %s observation failed: %v", drv.Name(), err), err)
 			return fmt.Errorf("initial %s observation failed: %w", drv.Name(), err)
 		}
 		buf = obs.Screenshot
@@ -758,6 +760,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 		if obs.Width > 0 && obs.Height > 0 {
 			vpWidth, vpHeight = obs.Width, obs.Height
 		}
+		emit(EventLog, fmt.Sprintf("Observed %s target %q (%dx%d, %d PNG bytes)", drv.Name(), obs.Location, vpWidth, vpHeight, len(buf)), nil)
 		if len(buf) > 0 {
 			_ = os.WriteFile(filepath.Join(outputDir, "initial.png"), buf, 0644)
 		}
