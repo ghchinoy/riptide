@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -281,4 +282,34 @@ func TestMCPDriver_CUADriverProfileAutoDetect(t *testing.T) {
 		t.Errorf("drag mapping = invoked:%v arg:%+v", invoked, lastArg)
 	}
 	mu.Unlock()
+}
+
+func TestMCPDriver_SwiftCompanionInterop(t *testing.T) {
+	bin := os.Getenv("RIPTIDE_MACOS_DRIVER_BIN")
+	if bin == "" {
+		t.Skip("set RIPTIDE_MACOS_DRIVER_BIN=/path/to/riptide-macos-driver to test live Go <-> Swift MCP interop")
+	}
+
+	ctx := context.Background()
+	drv, err := NewMCPDriver(ctx, MCPDriverConfig{
+		Kind:    DriverMacOS,
+		Command: bin + " mcp",
+	})
+	if err != nil {
+		t.Fatalf("NewMCPDriver(swift companion) failed: %v", err)
+	}
+	t.Cleanup(func() { _ = drv.Close() })
+
+	obs, err := drv.Observe(ctx, ObserveOptions{IncludeAXT: false})
+	if err != nil {
+		t.Fatalf("Observe() via Swift companion failed: %v", err)
+	}
+	if obs.CaptureID == "" || obs.Width <= 0 || obs.Height <= 0 {
+		t.Fatalf("unexpected observation metadata from Swift companion: %+v", obs)
+	}
+	if !bytes.HasPrefix(obs.Screenshot, []byte("\x89PNG")) {
+		t.Fatalf("expected valid PNG screenshot from ScreenCaptureKit, got %d bytes", len(obs.Screenshot))
+	}
+	t.Logf("Captured live macOS window %q (%dx%d, %d PNG bytes, capture_id=%s)",
+		obs.Location, obs.Width, obs.Height, len(obs.Screenshot), obs.CaptureID)
 }
