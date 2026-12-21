@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ghchinoy/riptide/frontend"
 	"github.com/ghchinoy/riptide/pkg/utils"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -118,10 +121,21 @@ type SessionDetailResponse struct {
 	Raw  []map[string]any `json:"raw"`
 }
 
+// Config controls the Session Viewer HTTP server.
+type Config struct {
+	Addr        string // Listen address (e.g. ":8083"). Defaults to ":8083".
+	SessionsDir string // Directory containing session subdirectories. Defaults to "<cwd>/sessions".
+	DistDir     string // Optional on-disk frontend/dist override for local dev. Defaults to "<cwd>/frontend/dist".
+	EmbeddedFS  fs.FS  // Optional embedded frontend/dist FS override (defaults to frontend.DistFS()).
+}
+
 // Server represents the viewer HTTP server.
 type Server struct {
-	port string
-	hub  *Hub
+	port        string
+	sessionsDir string
+	distDir     string
+	embeddedFS  fs.FS
+	hub         *Hub
 }
 
 // Global server instance
@@ -135,11 +149,19 @@ func init() {
 	go defaultServer.hub.Run()
 }
 
-// Start initializes and runs the session viewer web server on the default port.
+// Start initializes and runs the session viewer web server on the given address.
 func Start(port string) error {
-	if port != "" {
-		defaultServer.port = port
+	return StartWithConfig(Config{Addr: port})
+}
+
+// StartWithConfig initializes and runs the session viewer web server using cfg.
+func StartWithConfig(cfg Config) error {
+	if cfg.Addr != "" {
+		defaultServer.port = cfg.Addr
 	}
+	defaultServer.sessionsDir = cfg.SessionsDir
+	defaultServer.distDir = cfg.DistDir
+	defaultServer.embeddedFS = cfg.EmbeddedFS
 	return defaultServer.Start()
 }
 
@@ -157,21 +179,65 @@ func BroadcastEvent(sessionID string, payload []byte) {
 func (s *Server) Start() error {
 	utils.LoadConfig()
 	workDir, _ := os.Getwd()
-	sessionsBaseDir := filepath.Join(workDir, "sessions")
+
+	sessionsBaseDir := s.sessionsDir
+	if sessionsBaseDir == "" {
+		sessionsBaseDir = filepath.Join(workDir, "sessions")
+	}
+	distDir := s.distDir
+	if distDir == "" {
+		distDir = filepath.Join(workDir, "frontend", "dist")
+	}
+	embeddedFS := s.embeddedFS
+	if embeddedFS == nil {
+		if emb, ok := frontend.DistFS(); ok {
+			embeddedFS = emb
+		}
+	}
 
 	watchCtx, watchCancel := context.WithCancel(context.Background())
 	defer watchCancel()
 	go NewSessionWatcher(sessionsBaseDir, s.hub, defaultWatchInterval).Run(watchCtx)
 
-	r := s.routes(workDir)
+	r := s.routesWithConfig(sessionsBaseDir, distDir, embeddedFS)
 
 	fmt.Printf("Session Viewer backend listening on %s\n", s.port)
 	return http.ListenAndServe(s.port, r)
 }
 
 // routes constructs the chi HTTP router rooted at workDir (expecting
-// sessions/ and frontend/dist/ beneath workDir).
+// sessions/ and frontend/dist/ beneath workDir, with embedded fallback).
 func (s *Server) routes(workDir string) http.Handler {
+	var embeddedFS fs.FS
+	if emb, ok := frontend.DistFS(); ok {
+		embeddedFS = emb
+	}
+	return s.routesWithConfig(
+		filepath.Join(workDir, "sessions"),
+		filepath.Join(workDir, "frontend", "dist"),
+		embeddedFS,
+	)
+}
+
+// resolveUIFS selects the active UI filesystem:
+//  1. On-disk distDir when index.html exists (enables instant Vite dev rebuilds).
+//  2. Embedded fs.FS when index.html is compiled into the binary.
+//  3. nil if neither bundle is available.
+func resolveUIFS(distDir string, embeddedFS fs.FS) fs.FS {
+	if distDir != "" {
+		if info, err := os.Stat(filepath.Join(distDir, "index.html")); err == nil && !info.IsDir() {
+			return os.DirFS(distDir)
+		}
+	}
+	if embeddedFS != nil {
+		if info, err := fs.Stat(embeddedFS, "index.html"); err == nil && !info.IsDir() {
+			return embeddedFS
+		}
+	}
+	return nil
+}
+
+func (s *Server) routesWithConfig(sessionsBaseDir, distDir string, embeddedFS fs.FS) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
@@ -181,13 +247,23 @@ func (s *Server) routes(workDir string) http.Handler {
 		AllowedHeaders: []string{"Accept", "Content-Type"},
 	}))
 
-	sessionsBaseDir := filepath.Join(workDir, "sessions")
-	distDir := filepath.Join(workDir, "frontend", "dist")
-	spaIndex := filepath.Join(distDir, "index.html")
+	uiFS := resolveUIFS(distDir, embeddedFS)
 
-	// Helper to serve the SPA index.
+	// Helper to serve the SPA index from disk override or embedded bundle.
 	serveSPA := func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, spaIndex)
+		if uiFS == nil {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`<!doctype html><html><head><title>Riptide Session Viewer</title></head><body><h1>Session Viewer frontend bundle not found</h1><p>Build the web UI with <code>make frontend-build</code> (or <code>cd frontend &amp;&amp; npm ci &amp;&amp; npm run build</code>) before compiling or running from source.</p></body></html>`))
+			return
+		}
+		data, err := fs.ReadFile(uiFS, "index.html")
+		if err != nil {
+			http.Error(w, "Session Viewer index.html unreadable", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(data)
 	}
 
 	r.Route("/api/v1", func(r chi.Router) {
@@ -209,8 +285,8 @@ func (s *Server) routes(workDir string) http.Handler {
 		relPath := filepath.Clean("/" + chi.URLParam(r, "*"))
 		file := filepath.Join(sessionsBaseDir, relPath)
 		if info, err := os.Stat(file); err == nil && !info.IsDir() {
-			fs := http.StripPrefix(pathPrefix, http.FileServer(http.Dir(sessionsBaseDir)))
-			fs.ServeHTTP(w, r)
+			fileServer := http.StripPrefix(pathPrefix, http.FileServer(http.Dir(sessionsBaseDir)))
+			fileServer.ServeHTTP(w, r)
 			return
 		}
 
@@ -218,22 +294,27 @@ func (s *Server) routes(workDir string) http.Handler {
 		serveSPA(w, r)
 	})
 
-	// Serve static assets.
-	r.Handle("/assets/*", http.StripPrefix("/assets/", http.FileServer(http.Dir(filepath.Join(distDir, "assets")))))
+	// Serve compiled JS/CSS assets from disk override or embedded bundle.
+	if uiFS != nil {
+		r.Handle("/assets/*", http.FileServer(http.FS(uiFS)))
+	} else {
+		r.Handle("/assets/*", http.NotFoundHandler())
+	}
 
 	// Serve root static files (such as /favicon.svg and /favicon.ico) from
-	// frontend/dist before falling back to SPA routing.
+	// disk override or embedded bundle before falling back to SPA routing.
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api") {
 			http.NotFound(w, r)
 			return
 		}
-		cleanRel := filepath.Clean("/" + r.URL.Path)
-		if cleanRel != "/" {
-			staticPath := filepath.Join(distDir, cleanRel)
-			if info, err := os.Stat(staticPath); err == nil && !info.IsDir() {
-				http.ServeFile(w, r, staticPath)
-				return
+		if uiFS != nil {
+			cleanRel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+			if cleanRel != "" && cleanRel != "index.html" {
+				if info, err := fs.Stat(uiFS, cleanRel); err == nil && !info.IsDir() {
+					http.ServeFileFS(w, r, uiFS, cleanRel)
+					return
+				}
 			}
 		}
 		serveSPA(w, r)

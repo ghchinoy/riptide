@@ -16,7 +16,8 @@ screenshots/*
 !docs/*.webp
 
 # Frontend
-frontend/dist/
+frontend/dist/*
+!frontend/dist/.gitkeep
 node_modules/
 
 # MCP Tools

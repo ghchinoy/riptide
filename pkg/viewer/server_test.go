@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -404,5 +405,96 @@ func TestSessionWatcher_LiveListAndDetailStreams(t *testing.T) {
 	if snapMsg.Type != "session_snapshot" || snapMsg.Session.Status != "finished" || len(snapMsg.Session.Turns) != 1 {
 		t.Fatalf("snapMsg = (type=%q status=%q turns=%d), want (session_snapshot, finished, 1)",
 			snapMsg.Type, snapMsg.Session.Status, len(snapMsg.Session.Turns))
+	}
+}
+
+func TestViewerRoutes_EmbeddedFallbackWithoutDiskDist(t *testing.T) {
+	sessionsDir := t.TempDir()
+	sessDir := filepath.Join(sessionsDir, "custom-sess")
+	if err := os.MkdirAll(sessDir, 0755); err != nil {
+		t.Fatalf("MkdirAll(%q) failed: %v", sessDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, "session.log"), []byte("2026/12/21 05:00:00 [log] Prompt: Embedded viewer test <nil>\n"), 0644); err != nil {
+		t.Fatalf("WriteFile(session.log) failed: %v", err)
+	}
+
+	embedded := fstest.MapFS{
+		"index.html":     &fstest.MapFile{Data: []byte("<!doctype html><title>Embedded Riptide</title><session-viewer-app></session-viewer-app>")},
+		"favicon.svg":    &fstest.MapFile{Data: []byte("<svg id='embedded'></svg>")},
+		"assets/app.js":  &fstest.MapFile{Data: []byte("export const embedded = true;")},
+	}
+
+	// Point distDir at a non-existent directory to simulate running from /tmp or a Homebrew install.
+	missingDist := filepath.Join(t.TempDir(), "does-not-exist")
+	srv := &Server{hub: NewHub()}
+	handler := srv.routesWithConfig(sessionsDir, missingDist, embedded)
+
+	for _, tc := range []struct {
+		path       string
+		wantCode   int
+		wantSubstr string
+	}{
+		{"/", http.StatusOK, "Embedded Riptide"},
+		{"/sessions/custom-sess", http.StatusOK, "Embedded Riptide"},
+		{"/favicon.svg", http.StatusOK, "<svg id='embedded'></svg>"},
+		{"/assets/app.js", http.StatusOK, "embedded = true"},
+		{"/api/v1/sessions", http.StatusOK, "custom-sess"},
+		{"/api/v1/unknown", http.StatusNotFound, ""},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != tc.wantCode {
+			t.Errorf("GET %s status = %d, want %d (body: %q)", tc.path, rec.Code, tc.wantCode, rec.Body.String())
+		}
+		if tc.wantSubstr != "" && !strings.Contains(rec.Body.String(), tc.wantSubstr) {
+			t.Errorf("GET %s body = %q, want substring %q", tc.path, rec.Body.String(), tc.wantSubstr)
+		}
+	}
+}
+
+func TestViewerRoutes_DiskDistOverridesEmbedded(t *testing.T) {
+	diskDist := t.TempDir()
+	if err := os.WriteFile(filepath.Join(diskDist, "index.html"), []byte("<!doctype html><title>Disk Dev Override</title>"), 0644); err != nil {
+		t.Fatalf("WriteFile(index.html) failed: %v", err)
+	}
+	embedded := fstest.MapFS{
+		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>Embedded Fallback</title>")},
+	}
+
+	srv := &Server{hub: NewHub()}
+	handler := srv.routesWithConfig(t.TempDir(), diskDist, embedded)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if !strings.Contains(rec.Body.String(), "Disk Dev Override") {
+		t.Errorf("GET / body = %q, want Disk Dev Override to take precedence over embedded", rec.Body.String())
+	}
+}
+
+func TestViewerRoutes_MissingBundleReturns503(t *testing.T) {
+	srv := &Server{hub: NewHub()}
+	handler := srv.routesWithConfig(t.TempDir(), filepath.Join(t.TempDir(), "missing"), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("GET / without bundle status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
+	}
+	if !strings.Contains(rec.Body.String(), "make frontend-build") {
+		t.Errorf("GET / 503 body = %q, want build hint", rec.Body.String())
+	}
+
+	// API must still serve cleanly even without a frontend bundle.
+	apiReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+	apiRec := httptest.NewRecorder()
+	handler.ServeHTTP(apiRec, apiReq)
+	if apiRec.Code != http.StatusOK {
+		t.Errorf("GET /api/v1/sessions without bundle status = %d, want %d", apiRec.Code, http.StatusOK)
 	}
 }

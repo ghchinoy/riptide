@@ -29,7 +29,7 @@ help:
 	@echo "  make build && bin/riptide config init"
 	@echo "  bin/riptide run --prompt \"Go to google.com\""
 
-build: build-agent build-viewer
+build: frontend-build build-agent build-viewer
 
 # Primary CLI — all commands: run, config, serve, sessions
 build-agent: | $(BIN_DIR)
@@ -56,11 +56,11 @@ suite:
 	go run ./suites/runner --suite suites/kfz5-models/suite.json
 
 serve: build-agent
-	./$(BIN_DIR)/riptide serve
+	./$(BIN_DIR)/riptide viewer
 
 clean:
 	rm -rf $(BIN_DIR)
-	rm -rf frontend/dist
+	find frontend/dist -mindepth 1 ! -name '.gitkeep' -delete 2>/dev/null || true
 	rm -rf dist
 
 # Build all release targets locally without publishing (requires goreleaser).

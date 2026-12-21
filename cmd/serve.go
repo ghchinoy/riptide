@@ -26,22 +26,28 @@ import (
 
 var serveCmd = &cobra.Command{
 	GroupID: "viewer",
-	Use:     "serve",
+	Use:     "viewer",
+	Aliases: []string{"serve"},
 	Short:   "Start the Session Viewer web UI",
 	Long: `Start the Riptide Session Viewer on a local HTTP port.
 
 The viewer provides a browser-based UI to browse session history, replay
-agent reasoning turn-by-turn, and inspect screenshots. It also accepts
-live WebSocket events when an agent session is running alongside it
-(via 'riptide run --serve').`,
-	Example: `  riptide serve
-  riptide serve --port 9090
-  riptide serve --sessions-dir /var/riptide/sessions`,
+agent reasoning turn-by-turn, inspect screenshots/GIF/MP4 recordings, and
+watch live runs over WebSocket (both standalone and via 'riptide run --serve').
+
+The compiled web UI is embedded directly inside the riptide binary so it runs
+from any working directory; when frontend/dist exists on disk in the current
+directory, disk assets take precedence for local Vite development.`,
+	Example: `  riptide viewer
+  riptide viewer --port 9090
+  riptide viewer --sessions-dir /var/riptide/sessions
+  riptide serve   # alias for 'riptide viewer'`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		port := viper.GetInt("viewer.port")
 		if cmd.Flags().Changed("port") {
 			port, _ = cmd.Flags().GetInt("port")
 		}
+		sessionsDir := viper.GetString("sessions.dir")
 
 		addr := fmt.Sprintf(":%d", port)
 		useJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
@@ -50,7 +56,7 @@ live WebSocket events when an agent session is running alongside it
 			info := map[string]any{
 				"status":   "starting",
 				"address":  addr,
-				"sessions": viper.GetString("sessions.dir"),
+				"sessions": sessionsDir,
 			}
 			_ = json.NewEncoder(os.Stdout).Encode(info)
 		} else {
@@ -58,10 +64,14 @@ live WebSocket events when an agent session is running alongside it
 				stylePass.Render("✓"),
 				styleAccent.Render("http://localhost"+addr),
 			)
+			fmt.Printf("%s\n", muted("  Sessions: "+sessionsDir))
 			fmt.Println(muted("  Ctrl+C to stop."))
 		}
 
-		return viewer.Start(addr)
+		return viewer.StartWithConfig(viewer.Config{
+			Addr:        addr,
+			SessionsDir: sessionsDir,
+		})
 	},
 }
 
