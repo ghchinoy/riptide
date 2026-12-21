@@ -87,6 +87,10 @@ type Session struct {
 	TotalModelLatencyMS int64            `json:"total_model_latency_ms,omitempty"`
 	WebMCPCount         int              `json:"webmcp_count,omitempty"`
 	AlertCount          int              `json:"alert_count,omitempty"`
+	HasGIF              bool             `json:"has_gif,omitempty"`
+	GIFPath             string           `json:"gif_path,omitempty"`
+	HasVideo            bool             `json:"has_video,omitempty"`
+	VideoPath           string           `json:"video_path,omitempty"`
 	WebMCPEvents        []WebMCPLogEvent `json:"webmcp_events,omitempty"`
 	Alerts              []SessionAlert   `json:"alerts,omitempty"`
 	Turns               []Turn           `json:"turns,omitempty"`
@@ -271,6 +275,7 @@ func listSessions(sessionsBaseDir string) ([]Session, error) {
 
 		info, _ := entry.Info()
 		meta := peekMetadata(logPath)
+		gifPath, videoPath := detectSessionMedia(filepath.Join(sessionsBaseDir, id))
 
 		sessions = append(sessions, Session{
 			ID:          id,
@@ -282,6 +287,10 @@ func listSessions(sessionsBaseDir string) ([]Session, error) {
 			TurnCount:   meta.turnCount,
 			WebMCPCount: meta.webmcpCount,
 			AlertCount:  meta.alertCount,
+			HasGIF:      gifPath != "",
+			GIFPath:     gifPath,
+			HasVideo:    videoPath != "",
+			VideoPath:   videoPath,
 		})
 	}
 	// Sort by newest first.
@@ -343,11 +352,16 @@ func parseSessionDetail(sessionsBaseDir, id string) (*SessionDetailResponse, err
 		return nil, err
 	}
 
+	gifPath, videoPath := detectSessionMedia(filepath.Join(sessionsBaseDir, id))
 	session := Session{
 		ID:        id,
 		Timestamp: info.ModTime(),
 		LogPath:   "session.log",
 		Status:    "active",
+		HasGIF:    gifPath != "",
+		GIFPath:   gifPath,
+		HasVideo:  videoPath != "",
+		VideoPath: videoPath,
 	}
 
 	file, err := os.Open(logPath)
@@ -546,6 +560,19 @@ type sessionMeta struct {
 	turnCount   int
 	webmcpCount int
 	alertCount  int
+}
+
+func detectSessionMedia(sessionDir string) (gifPath, videoPath string) {
+	if info, err := os.Stat(filepath.Join(sessionDir, "session.gif")); err == nil && !info.IsDir() {
+		gifPath = "session.gif"
+	}
+	for _, candidate := range []string{"session.mp4", "session.webm"} {
+		if info, err := os.Stat(filepath.Join(sessionDir, candidate)); err == nil && !info.IsDir() {
+			videoPath = candidate
+			break
+		}
+	}
+	return gifPath, videoPath
 }
 
 func isTerminalLogLine(line string) bool {

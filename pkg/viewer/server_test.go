@@ -248,6 +248,12 @@ func TestViewerRoutes_RichTelemetryMultilineAndLargeLogLines(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sessDir, "session.log"), []byte(richLog), 0644); err != nil {
 		t.Fatalf("WriteFile(session.log) failed: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(sessDir, "session.gif"), []byte("GIF89a"), 0644); err != nil {
+		t.Fatalf("WriteFile(session.gif) failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, "session.mp4"), []byte("ftypmp42"), 0644); err != nil {
+		t.Fatalf("WriteFile(session.mp4) failed: %v", err)
+	}
 
 	srv := &Server{hub: NewHub()}
 	handler := srv.routes(dir)
@@ -266,8 +272,8 @@ func TestViewerRoutes_RichTelemetryMultilineAndLargeLogLines(t *testing.T) {
 	if len(listed) != 1 {
 		t.Fatalf("len(listed) = %d, want 1", len(listed))
 	}
-	if listed[0].Model != "gemini-helium" || listed[0].TurnCount != 1 || listed[0].WebMCPCount != 1 || listed[0].AlertCount != 1 || listed[0].Status != "finished" {
-		t.Errorf("listed[0] = %+v, want Model=gemini-helium TurnCount=1 WebMCPCount=1 AlertCount=1 Status=finished", listed[0])
+	if listed[0].Model != "gemini-helium" || listed[0].TurnCount != 1 || listed[0].WebMCPCount != 1 || listed[0].AlertCount != 1 || listed[0].Status != "finished" || !listed[0].HasGIF || !listed[0].HasVideo {
+		t.Errorf("listed[0] = %+v, want Model=gemini-helium TurnCount=1 WebMCPCount=1 AlertCount=1 Status=finished HasGIF=true HasVideo=true", listed[0])
 	}
 
 	// Verify detail endpoint parses tokens, latency, multi-line thinking, multi-actions, WebMCP & alerts.
@@ -287,6 +293,10 @@ func TestViewerRoutes_RichTelemetryMultilineAndLargeLogLines(t *testing.T) {
 	}
 	if detail.Model != "gemini-helium" {
 		t.Errorf("detail.Model = %q, want %q", detail.Model, "gemini-helium")
+	}
+	if !detail.HasGIF || detail.GIFPath != "session.gif" || !detail.HasVideo || detail.VideoPath != "session.mp4" {
+		t.Errorf("detail media = (HasGIF=%v GIFPath=%q HasVideo=%v VideoPath=%q), want true/session.gif + true/session.mp4",
+			detail.HasGIF, detail.GIFPath, detail.HasVideo, detail.VideoPath)
 	}
 	if detail.Tokens == nil || detail.Tokens.Total != 6421 || detail.Tokens.Thoughts != 60 || detail.Tokens.Cached != 12 {
 		t.Errorf("detail.Tokens = %+v, want Total=6421 Thoughts=60 Cached=12", detail.Tokens)

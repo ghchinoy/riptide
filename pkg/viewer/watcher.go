@@ -171,6 +171,11 @@ func fingerprintSession(sessionsBaseDir, id string) string {
 	if info, err := os.Stat(logPath); err == nil {
 		fmt.Fprintf(&b, "log:%d:%d", info.Size(), info.ModTime().UnixNano())
 	}
+	for _, media := range []string{"session.gif", "session.mp4", "session.webm"} {
+		if info, err := os.Stat(filepath.Join(sessionsBaseDir, id, media)); err == nil && !info.IsDir() {
+			fmt.Fprintf(&b, "|%s:%d:%d", media, info.Size(), info.ModTime().UnixNano())
+		}
+	}
 	shotsDir := filepath.Join(sessionsBaseDir, id, "screenshots")
 	if entries, err := os.ReadDir(shotsDir); err == nil {
 		names := make([]string, 0, len(entries))
