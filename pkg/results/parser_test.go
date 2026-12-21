@@ -17,6 +17,7 @@ package results
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -260,5 +261,37 @@ func TestParseSessionDir(t *testing.T) {
 	}
 	if byID["session-bbb"].Outcome != OutcomeMaxTurns {
 		t.Errorf("session-bbb outcome = %q; want max_turns", byID["session-bbb"].Outcome)
+	}
+}
+
+func TestParseSessionLog_LargeRawLineOver64KB(t *testing.T) {
+	// Simulate a multi-turn session with a >300 KiB [raw] history JSON line
+	// (exceeding bufio.MaxScanTokenSize = 64 KiB, as observed in 15-32 turn
+	// WebMCP suites).
+	hugePayload := strings.Repeat(`{"text":"history-entry-padding"},`, 10000) // ~330 KiB
+	log := "2026/12/20 21:11:28 [log] Prompt: Full WebMCP tool matrix <nil>\n" +
+		"2026/12/20 21:11:29 [status] Turn 1/32: Sending request... <nil>\n" +
+		"2026/12/20 21:11:30 [raw] History Request {\"history\":[" + hugePayload + "]}\n" +
+		"2026/12/20 21:11:31 [action] Tool Call: webmcp_execute_tool map[name:describe_board] <nil>\n" +
+		"2026/12/20 21:13:29 [status] Turn 21/32: Sending request... <nil>\n" +
+		"2026/12/20 21:13:29 [log] Tokens: prompt=84135 candidates=1008 thoughts=101 total=85244 cached=5915 <nil>\n" +
+		"2026/12/20 21:13:29 [status] Goal Achieved. <nil>\n" +
+		"2026/12/20 21:13:30 [status] Session Finished. <nil>\n"
+
+	r, err := ParseSessionLog(writeLog(t, log))
+	if err != nil {
+		t.Fatalf("ParseSessionLog failed on >64KB raw line: %v", err)
+	}
+	if r.Outcome != OutcomeGoalAchieved {
+		t.Errorf("Outcome = %q; want %q", r.Outcome, OutcomeGoalAchieved)
+	}
+	if r.Turns != 21 {
+		t.Errorf("Turns = %d; want 21", r.Turns)
+	}
+	if len(r.Actions) != 1 || !strings.Contains(r.Actions[0], "describe_board") {
+		t.Errorf("Actions = %v; want describe_board action preserved after large [raw] line", r.Actions)
+	}
+	if r.TotalTokens != 85244 {
+		t.Errorf("TotalTokens = %d; want 85244", r.TotalTokens)
 	}
 }

@@ -20,11 +20,25 @@ package results
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
 	"time"
 )
+
+// MaxLogLineBytes is the maximum session.log line length supported by
+// NewLogScanner and ParseSessionLog (10 MiB) so long multi-turn [raw]
+// history JSON lines never fail with bufio.ErrTooLong.
+const MaxLogLineBytes = 10 * 1024 * 1024
+
+// NewLogScanner returns a bufio.Scanner configured with MaxLogLineBytes
+// capacity for reading Riptide session.log files safely.
+func NewLogScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), MaxLogLineBytes)
+	return scanner
+}
 
 // Outcome describes how a session ended.
 type Outcome string
@@ -111,7 +125,7 @@ func ParseSessionLog(path string) (*SessionResult, error) {
 		inTurn  bool
 	)
 
-	scanner := bufio.NewScanner(f)
+	scanner := NewLogScanner(f)
 	maxTurn := 0
 	for scanner.Scan() {
 		line := scanner.Text()

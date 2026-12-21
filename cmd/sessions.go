@@ -15,7 +15,6 @@
 package cmd
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -25,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ghchinoy/riptide/pkg/results"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -247,14 +247,17 @@ func parseSession(id, logPath string) (*sessionRecord, error) {
 	thinkRe := regexp.MustCompile(`\[thinking\] (.+)`)
 	actionRe := regexp.MustCompile(`\[action\] Tool Call: (.+)`)
 
-	scanner := bufio.NewScanner(f)
+	scanner := results.NewLogScanner(f)
 	for scanner.Scan() {
 		line := scanner.Text()
 
 		if m := promptRe.FindStringSubmatch(line); len(m) > 1 {
 			s.Prompt = strings.TrimSuffix(m[1], " <nil>")
 		}
-		if strings.ContainsAny(line, "Session Finished.Max Turns Reached.Goal Achieved.Fatal:") {
+		if strings.Contains(line, "Session Finished.") ||
+			strings.Contains(line, "Max Turns Reached.") ||
+			strings.Contains(line, "Goal Achieved.") ||
+			strings.Contains(line, "Fatal:") {
 			s.Status = "finished"
 		}
 		if m := turnRe.FindStringSubmatch(line); len(m) > 1 {
@@ -296,7 +299,7 @@ func peekSessionMetadata(path string) (string, string) {
 
 	prompt, status := "", "active"
 	re := regexp.MustCompile(`\[log\] Prompt: (.+)`)
-	scanner := bufio.NewScanner(f)
+	scanner := results.NewLogScanner(f)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if m := re.FindStringSubmatch(line); len(m) > 1 {
