@@ -8,6 +8,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
+_Introduces the built-in `riptide mcp` stdio server (Mode A orchestration + Mode B stateful browser/WebMCP driver) and a pluggable `pkg/computer.Driver` architecture supporting desktop applications via `genai.EnvironmentDesktop` (`--driver chrome|cua|macos|mcp`)._
+
+### Added
+
+- **Model Context Protocol (MCP) Server (`riptide mcp`, `riptide-97u.1`, `riptide-97u.4`):**
+  - Powered by the official Go MCP SDK (`github.com/modelcontextprotocol/go-sdk v1.9.1`) over `stdio` with `--mode full | orchestrator | driver` and stderr log isolation.
+  - **Mode A (Orchestration & Inspection):** `riptide_sessions_list`, `riptide_session_get` (including `verification.json` 3-layer verdicts), `riptide_webmcp_list`, `riptide_webmcp_call` (with PNG `ImageContent` and fail-closed `consequentialHint` safety), and `riptide_run` (prompt or Gherkin `.feature`, file/env secret refs, `--video`, `--gif`, invariants, verification).
+  - **Mode B (Stateful Browser/WebMCP Driver):** `browser_open`, `browser_observe`, `browser_act` (with `expected_capture_id` staleness guard, Shadow DOM typing, secret substitution + response redaction, and PNG `ImageContent`), and `browser_close`.
+  - Added full in-memory + compiled-binary `stdio` subprocess E2E tests (`pkg/mcpserver/e2e_stdio_test.go`), including opt-in live `RIPTIDE_LIVE_WEBMCP=1` verification against `https://webmcp-live.ghc.wtf/`.
+- **Pluggable `Driver` Interface & Desktop App Support (`riptide-97u.2`):**
+  - Extracted `pkg/computer.Driver` and `ChromedpDriver` (`pkg/computer/driver.go`) alongside `MCPDriver` (`pkg/computer/driver_mcp.go`) with 32 MiB `stdio` frame limits, `0–1000` coordinate denormalization, and `SecretStore` substitution + redaction.
+  - Added wire profiles for both the native Swift companion contract (`--driver macos`: `observe_window` / `act_window`) and `trycua/cua-driver` (`--driver cua`: `get_window_state`, `click`, `type_text`, `drag`, `hotkey`, `scroll`), plus custom `--driver-cmd` and `--target-app` flags.
+  - Wired `genai.EnvironmentDesktop` into `computer.Run` while keeping Riptide `CGO_ENABLED=0` pure Go and preserving full Session Viewer Timeline/Replay/`--gif` compatibility for desktop runs.
+- **MCP Client Setup Docs & Architecture ADR (`riptide-97u.6`):**
+  - Added `docs/mcp.md` with verified registration commands and JSON/TOML snippets for Antigravity App/IDE, `agy` CLI, Claude Code, Gemini CLI, Cursor, and Codex, plus `docs/mcp_and_driver_adr.md` and `README.md` quick-start updates.
+
+### Changed
+
+- **Exported Reusable Session & AX Helpers:** Exported `viewer.ListSessions`, `viewer.GetSessionDetail`, and `computer.GetAccessibilityTree` for shared use across the CLI, Session Viewer, and MCP server.
+
 ## [0.3.0] - 2026-12-21
 
 _Major release introducing Gherkin behavioral testing (`riptide test` + 3-layer verification), native CDP `--video` MP4 capture, interactive Session Viewer Replay Mode with live WebSocket tailing, and single-binary `//go:embed` packaging (`riptide viewer`)._

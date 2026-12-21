@@ -93,25 +93,40 @@ riptide run \
   --prompt "Go to https://webmcp-live.ghc.wtf/, enter {{secret:API_KEY}} and click Save key, then inspect the board."
 ```
 
-### 3. Visual Debugging (The "Black Box" Recorder)
-Use the `--gif` flag to generate a replay of the agent's session. This is crucial for debugging *why* an agent failed or verifying a test run.
+### 3. Visual Debugging (GIF & Native CDP Video)
+Use `--gif` for a turn-by-turn animated GIF or `--video` for a continuous H.264 MP4 recorded via Chrome DevTools Protocol `Page.startScreencast` + `ffmpeg`.
 
 ```bash
-riptide run --prompt "..." --gif
+riptide run --prompt "..." --gif --video
 ```
-*Output:* `sessions/<session-uuid>/session.gif`
+*Output:* `sessions/<session-uuid>/session.gif` and `sessions/<session-uuid>/session.mp4`
 
-### 4. Web-Based Session Viewer
-Browse your session history, review model/token/latency telemetry, WebMCP events, safety alerts, and turn-by-turn screenshot lightboxes in the Lustrous Lit web interface.
+### 4. Single-Binary Session Viewer
+Browse your session history, watch live runs over WebSocket, step through Interactive Replay Mode (screenshots, GIF, MP4 lightbox), and inspect model/token/latency telemetry, WebMCP events, and safety alerts in the embedded Lustrous Lit web UI.
 
-**Build and Start:**
 ```bash
-make build-viewer
-./bin/session-viewer
+# Works from any directory (frontend/dist is embedded via //go:embed)
+riptide viewer --sessions-dir ./sessions
 ```
 *Access:* **`http://localhost:8083`**
 
-### 5. Controlled Testing
+### 5. MCP Server (`riptide mcp`) & Desktop Drivers
+Expose Riptide as a local `stdio` Model Context Protocol (MCP) server for Antigravity, `agy` CLI, Claude Code, Gemini CLI, Cursor, or Codex — supporting both high-level orchestration (`riptide_run`, `riptide_webmcp_*`, `riptide_sessions_*`) and low-level stateful browser/WebMCP control (`browser_open`, `browser_observe`, `browser_act`, `browser_close`):
+
+```bash
+# Register with Antigravity CLI (agy)
+agy mcp add riptide "$(command -v riptide)" mcp
+
+# Or register with Claude Code / Gemini CLI
+claude mcp add --transport stdio --scope user riptide -- "$(command -v riptide)" mcp
+gemini mcp add riptide "$(command -v riptide)" mcp
+```
+
+For full client JSON/TOML configs, `--mode full|orchestrator|driver` options, and security guidelines, see the [MCP Server Setup Guide](docs/mcp.md).
+
+Riptide also supports pluggable desktop drivers via `genai.EnvironmentDesktop` (`--driver chrome | cua | macos | mcp`, `--driver-cmd`, `--target-app`) — see [docs/mcp_and_driver_adr.md](docs/mcp_and_driver_adr.md).
+
+### 6. Controlled Testing
 The project includes a `testserver` to validate agent behavior against a controlled environment (no internet required).
 
 ```bash

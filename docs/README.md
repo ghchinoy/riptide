@@ -8,12 +8,14 @@
 | [tools_reference.md](tools_reference.md) | Complete tool registry reference: Standard, Skill, Patch, Utility categories |
 | [runtime_isolation.md](runtime_isolation.md) | Runtime isolation analysis: Apple Container, Docker, Cloud Run Jobs, GKE Agent Sandbox |
 | [behavioral_testing_adr.md](behavioral_testing_adr.md) | ADR (Implemented): Behavioral test execution in Riptide — Gherkin BDD vs. Bombadil LTL, verification oracle, single & suite CLI |
+| [mcp_and_driver_adr.md](mcp_and_driver_adr.md) | ADR (Implemented): Riptide MCP server (Mode A + Mode B) and pluggable `Driver` / `ENVIRONMENT_DESKTOP` architecture (`cua-driver` & Swift macOS companion) |
 | [thoughts.md](thoughts.md) | Early design notes on local, visible-browser, and distributed deployment modes |
 
 ## Engineering Reference
 
 | Document | Description |
 |---|---|
+| [mcp.md](mcp.md) | User setup guide for `riptide mcp` across Antigravity, `agy` CLI, Claude Code, Gemini CLI, Cursor, and Codex |
 | [gemini-25-to-35-migration.md](gemini-25-to-35-migration.md) | Concrete migration guide: API changes, function call name mapping, config additions |
 | [lessons_learned.md](lessons_learned.md) | Coordinate drift, hallucinated tools, viewport stability — what broke and how we fixed it |
 | [safety_best_practices_analysis.md](safety_best_practices_analysis.md) | Audit of Google's published safety best practices vs Python reference implementations vs Riptide |
