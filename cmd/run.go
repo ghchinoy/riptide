@@ -29,6 +29,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/ghchinoy/riptide/pkg/computer"
+	"github.com/ghchinoy/riptide/pkg/gherkin"
 	"github.com/ghchinoy/riptide/pkg/tui"
 	"github.com/ghchinoy/riptide/pkg/viewer"
 	"github.com/google/uuid"
@@ -71,14 +72,24 @@ Credentials are loaded from (in priority order):
   riptide run --prompt "..." --model gemini-helium
 
   # Inject a secret from a file without sending it to Vertex AI or logging it
-  riptide run --secret-file API_KEY=~/keys/api.txt --prompt "Enter {{secret:API_KEY}} and click Save"`,
+  riptide run --secret-file API_KEY=~/keys/api.txt --prompt "Enter {{secret:API_KEY}} and click Save"
+
+  # Execute a single Gherkin (.feature) behavioral scenario
+  riptide run --feature tests/login.feature
+
+  # Select a specific scenario from a multi-scenario .feature file by name or tag
+  riptide run --feature tests/webmcp-studio.feature --tags "@offline-capable"
+  riptide run --feature tests/webmcp-studio.feature --scenario "Full WebMCP tool matrix"`,
 	RunE: runSession,
 }
 
 func init() {
 	f := runCmd.Flags()
 
-	f.StringP("prompt", "p", "", "The task for the agent to complete (required)")
+	f.StringP("prompt", "p", "", "The task for the agent to complete (mutually exclusive with --feature)")
+	f.String("feature", "", "Path to a Gherkin .feature file to execute a single scenario from (mutually exclusive with --prompt)")
+	f.String("scenario", "", "Scenario name filter when using --feature (case-insensitive match)")
+	f.String("tags", "", "Cucumber tag expression filter when using --feature (e.g. '@offline-capable', 'not @live-api')")
 	f.Int("max-turns", 0, "Maximum interaction turns (0 = use config/default)")
 	f.Int("max-screenshots", 0, "Screenshots to keep in context (0 = use config/default)")
 	f.Bool("gif", false, "Generate a session.gif replay")
@@ -87,7 +98,7 @@ func init() {
 	f.Bool("webmcp", true, "Enable automatic WebMCP tool discovery and execution (session.webmcp)")
 	f.Bool("allow-consequential-webmcp", false, "Auto-approve WebMCP tools with annotations.consequentialHint (default: require confirmation)")
 	f.Bool("webmcp-include-debugging", false, "Expose WebMCP tools with annotations.debugging to the model")
-	f.String("mode", "", "Operation mode: default | audit")
+	f.String("mode", "", "Operation mode: default | audit | bdd")
 	f.Bool("tui", false, "Use the interactive TUI (overrides tui.enabled config)")
 	f.Bool("quit-on-exit", false, "Auto-exit TUI when session finishes")
 	f.Bool("high-contrast", false, "High-contrast TUI theme")
@@ -105,11 +116,35 @@ func init() {
 	f.StringArray("secret", nil, "Session secret as NAME=VALUE (reference in prompt as {{secret:NAME}}; repeatable)")
 	f.StringArray("secret-file", nil, "Load session secret from file as NAME=/path/to/file (reference as {{secret:NAME}}; repeatable)")
 	f.StringArray("secret-env", nil, "Load session secret from env var as NAME=ENV_VAR or ENV_VAR (reference as {{secret:NAME}}; repeatable)")
-
-	_ = runCmd.MarkFlagRequired("prompt")
 }
 
 func runSession(cmd *cobra.Command, _ []string) error {
+	// Resolve prompt / Gherkin feature input early so flag errors fail fast locally.
+	flags := cmd.Flags()
+	rawPrompt, _ := flags.GetString("prompt")
+	featurePath, _ := flags.GetString("feature")
+	scenarioFilter, _ := flags.GetString("scenario")
+	tagExpr, _ := flags.GetString("tags")
+
+	resolveString := func(flag, key string) string {
+		if flags.Changed(flag) {
+			v, _ := flags.GetString(flag)
+			return v
+		}
+		if key != "" && viper.IsSet(key) {
+			return viper.GetString(key)
+		}
+		return ""
+	}
+
+	mode := resolveString("mode", "session.mode")
+	prompt, mode, selectedScenario, err := resolveRunPromptAndMode(
+		rawPrompt, featurePath, scenarioFilter, tagExpr, mode, flags.Changed("mode"),
+	)
+	if err != nil {
+		return err
+	}
+
 	// Validate credentials before doing any heavy work.
 	project := viper.GetString("google.project")
 	location := viper.GetString("google.location")
@@ -118,8 +153,7 @@ func runSession(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("missing credentials")
 	}
 
-	// Resolve all settings: flag > viper (env/file/default).
-	flags := cmd.Flags()
+	// Resolve remaining settings: flag > viper (env/file/default).
 	resolveBool := func(flag, key string) bool {
 		if flags.Changed(flag) {
 			v, _ := flags.GetBool(flag)
@@ -135,18 +169,6 @@ func runSession(cmd *cobra.Command, _ []string) error {
 		return viper.GetInt(key)
 	}
 
-	resolveString := func(flag, key string) string {
-		if flags.Changed(flag) {
-			v, _ := flags.GetString(flag)
-			return v
-		}
-		if key != "" && viper.IsSet(key) {
-			return viper.GetString(key)
-		}
-		return ""
-	}
-
-	prompt, _ := flags.GetString("prompt")
 	maxTurns := resolveInt("max-turns", "session.max_turns")
 	maxScreenshots := resolveInt("max-screenshots", "session.max_screenshots")
 	makeGif := resolveBool("gif", "session.gif")
@@ -155,7 +177,6 @@ func runSession(cmd *cobra.Command, _ []string) error {
 	useWebMCP := resolveBool("webmcp", "session.webmcp")
 	allowConsequentialWebMCP := resolveBool("allow-consequential-webmcp", "session.allow_consequential_webmcp")
 	webMCPIncludeDebugging := resolveBool("webmcp-include-debugging", "session.webmcp_include_debugging")
-	mode := resolveString("mode", "session.mode")
 	useTUI := resolveBool("tui", "tui.enabled")
 	quitOnExit := resolveBool("quit-on-exit", "tui.quit_on_exit")
 	highContrast := resolveBool("high-contrast", "tui.high_contrast")
@@ -260,6 +281,10 @@ func runSession(cmd *cobra.Command, _ []string) error {
 		logOut = io.MultiWriter(os.Stdout, logFile)
 	}
 	log.SetOutput(secretStore.RedactingWriter(logOut))
+	if selectedScenario != nil {
+		log.Printf("[gherkin] Loaded scenario %q from %s (tags: %s)",
+			selectedScenario.Name, selectedScenario.URI, strings.Join(selectedScenario.Tags, " "))
+	}
 
 	opts := computer.RunOptions{
 		MakeGif:                  makeGif,
@@ -286,6 +311,52 @@ func runSession(cmd *cobra.Command, _ []string) error {
 		return runHeadless(ctx, client, sessionsDir, sessionID, prompt, serve, opts)
 	}
 	return runTUI(ctx, client, sessionsDir, sessionID, prompt, quitOnExit, highContrast, serve, opts)
+}
+
+// resolveRunPromptAndMode resolves either a raw --prompt or a single Gherkin
+// scenario from --feature (filtered by --scenario / --tags) into the execution
+// prompt and effective operation mode.
+func resolveRunPromptAndMode(
+	prompt, featurePath, scenarioFilter, tagExpr, mode string,
+	modeChanged bool,
+) (string, string, *gherkin.Scenario, error) {
+	hasPrompt := strings.TrimSpace(prompt) != ""
+	hasFeature := strings.TrimSpace(featurePath) != ""
+
+	if hasPrompt && hasFeature {
+		return "", "", nil, fmt.Errorf("cannot specify both --prompt and --feature; choose one")
+	}
+	if !hasPrompt && !hasFeature {
+		return "", "", nil, fmt.Errorf("either --prompt or --feature is required")
+	}
+	if !hasFeature && (strings.TrimSpace(scenarioFilter) != "" || strings.TrimSpace(tagExpr) != "") {
+		return "", "", nil, fmt.Errorf("--scenario and --tags require --feature <file.feature>")
+	}
+
+	if hasPrompt {
+		return prompt, mode, nil, nil
+	}
+
+	expanded := expandHomePath(strings.TrimSpace(featurePath))
+	doc, err := gherkin.ParseFile(expanded)
+	if err != nil {
+		return "", "", nil, err
+	}
+
+	selected, err := gherkin.SelectSingle(doc.Scenarios, gherkin.FilterOptions{
+		Scenario: scenarioFilter,
+		Tags:     tagExpr,
+	})
+	if err != nil {
+		return "", "", nil, err
+	}
+
+	resolvedMode := mode
+	if !modeChanged && (resolvedMode == "" || strings.EqualFold(resolvedMode, "default")) {
+		resolvedMode = "bdd"
+	}
+
+	return gherkin.CompilePrompt(selected), resolvedMode, &selected, nil
 }
 
 // loadSessionSecrets parses repeatable --secret, --secret-file, and --secret-env

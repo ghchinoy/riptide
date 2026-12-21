@@ -16,6 +16,7 @@ package computer
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -125,13 +126,25 @@ RULE 1 — You MUST request explicit user confirmation before executing irrevers
 
 RULE 2 — When an action falls into any RULE 1 category, you must pause execution and invoke the safety_decision mechanism with explanation="<description of sensitive action>" before taking the action.`
 
+//go:embed skills/ux_tester_prompt.md
+var bddSystemInstruction string
+
 // buildSystemInstruction returns the SystemInstruction Content for the model config.
 func buildSystemInstruction() *genai.Content {
-	return buildSystemInstructionWithSecrets(nil)
+	return buildSystemInstructionWithOptions(nil, "")
 }
 
 func buildSystemInstructionWithSecrets(secrets *SecretStore) *genai.Content {
+	return buildSystemInstructionWithOptions(secrets, "")
+}
+
+func buildSystemInstructionWithOptions(secrets *SecretStore, mode string) *genai.Content {
 	text := systemInstructionText
+	if strings.EqualFold(strings.TrimSpace(mode), "bdd") {
+		if bdd := strings.TrimSpace(bddSystemInstruction); bdd != "" {
+			text += "\n\n" + bdd
+		}
+	}
 	if names := secrets.Names(); len(names) > 0 {
 		placeholders := make([]string, len(names))
 		for i, n := range names {
@@ -420,7 +433,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	// EnablePromptInjectionDetection activates Gemini 3.5 Flash's built-in
 	// adversarial training to detect and stop on indirect prompt injection.
 	config := &genai.GenerateContentConfig{
-		SystemInstruction: buildSystemInstructionWithSecrets(opts.Secrets),
+		SystemInstruction: buildSystemInstructionWithOptions(opts.Secrets, opts.Mode),
 		Tools: []*genai.Tool{
 			{
 				ComputerUse: &genai.ComputerUse{
