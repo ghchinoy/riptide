@@ -38,6 +38,12 @@ const (
 	// EventWebMCP is emitted for WebMCP tool discovery, execution,
 	// consequential confirmation gates, and untrusted-content tagging.
 	EventWebMCP EventType = "webmcp"
+	// EventInvariant is emitted for Layer 1 continuous CDP invariant violations
+	// detected during a turn and for the finalized invariant summary.
+	EventInvariant EventType = "invariant"
+	// EventVerification is emitted for Layer 3 read-only Then verification
+	// reports at the end of a session.
+	EventVerification EventType = "verification"
 )
 
 // Event represents a single update from the computer loop.

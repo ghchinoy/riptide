@@ -31,6 +31,7 @@ import (
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/remote"
+	"github.com/ghchinoy/riptide/pkg/gherkin"
 	"google.golang.org/genai"
 )
 
@@ -262,6 +263,118 @@ func (w *thrashWindow) repeating(n int) bool {
 	return true
 }
 
+// VerificationFileName is the file written to the session directory storing
+// combined Layer 1 invariant and Layer 3 Then verification results.
+const VerificationFileName = "verification.json"
+
+// SessionVerification combines Layer 1 continuous invariant results and Layer 3
+// read-only Then verification results persisted at the end of computer.Run.
+type SessionVerification struct {
+	Passed       bool                `json:"passed"`
+	Invariants   *InvariantReport    `json:"invariants,omitempty"`
+	Verification *VerificationReport `json:"verification,omitempty"`
+	Error        string              `json:"error,omitempty"`
+}
+
+// ComputePassed returns true iff all present verification layers passed and
+// no top-level verification error was recorded.
+func (sv *SessionVerification) ComputePassed() bool {
+	if sv == nil {
+		return true
+	}
+	return (sv.Invariants == nil || sv.Invariants.Passed) &&
+		(sv.Verification == nil || sv.Verification.Passed) &&
+		sv.Error == ""
+}
+
+// ReadSessionVerification reads and parses verification.json from sessionDir.
+func ReadSessionVerification(sessionDir string) (*SessionVerification, error) {
+	path := filepath.Join(sessionDir, VerificationFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read session verification %q: %w", path, err)
+	}
+	var sv SessionVerification
+	if err := json.Unmarshal(data, &sv); err != nil {
+		return nil, fmt.Errorf("parse session verification %q: %w", path, err)
+	}
+	return &sv, nil
+}
+
+func writeSessionVerification(sessionDir string, sv *SessionVerification, secrets *SecretStore) error {
+	if sv == nil {
+		return nil
+	}
+	if secrets != nil {
+		sv.Error = secrets.RedactString(sv.Error)
+		if sv.Verification != nil {
+			redactVerificationReport(sv.Verification, secrets)
+		}
+	}
+	sv.Passed = sv.ComputePassed()
+	data, err := json.MarshalIndent(sv, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal session verification: %w", err)
+	}
+	if secrets != nil {
+		data = []byte(secrets.RedactString(string(data)))
+	}
+	data = append(data, '\n')
+	path := filepath.Join(sessionDir, VerificationFileName)
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		return fmt.Errorf("write session verification %q: %w", path, err)
+	}
+	return nil
+}
+
+func buildIncompleteVerificationReport(outcomes []gherkin.Step) *VerificationReport {
+	steps := make([]StepVerdict, 0, len(outcomes))
+	for _, st := range outcomes {
+		steps = append(steps, StepVerdict{
+			Step:     formatStepLabel(st),
+			Status:   StepVerdictFail,
+			Evidence: "session did not reach Goal Achieved",
+		})
+	}
+	return &VerificationReport{
+		Passed:  false,
+		Steps:   steps,
+		Summary: "session did not reach Goal Achieved",
+	}
+}
+
+func formatActionSummary(turn int, fc *genai.FunctionCall, actionName string, resultMap map[string]any, execErr error, secrets *SecretStore) string {
+	name := actionName
+	if name == "" && fc != nil {
+		name = fc.Name
+	}
+	var argsSummary string
+	if fc != nil && len(fc.Args) > 0 {
+		safeArgs := secrets.RedactAny(fc.Args)
+		if raw, err := json.Marshal(safeArgs); err == nil {
+			argsSummary = truncateText(string(raw), 200)
+		}
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Turn %d: %s", turn, name)
+	if argsSummary != "" {
+		fmt.Fprintf(&sb, " args=%s", argsSummary)
+	}
+	if execErr != nil {
+		fmt.Fprintf(&sb, " error=%q", truncateText(secrets.RedactString(execErr.Error()), 160))
+	} else if resultMap != nil {
+		if u, ok := resultMap["url"].(string); ok && u != "" {
+			fmt.Fprintf(&sb, " url=%s", secrets.RedactString(u))
+		}
+		if out, ok := resultMap["output"]; ok && out != nil {
+			if raw, err := json.Marshal(secrets.RedactAny(out)); err == nil {
+				fmt.Fprintf(&sb, " output=%s", truncateText(string(raw), 300))
+			}
+		}
+	}
+	return secrets.RedactString(sb.String())
+}
+
 // RunOptions encapsulates all runtime configuration parameters for computer.Run.
 type RunOptions struct {
 	MakeGif                  bool
@@ -282,6 +395,8 @@ type RunOptions struct {
 	TabID                    string
 	TabURLMatch              string
 	Secrets                  *SecretStore
+	Invariants               *InvariantConfig
+	VerifyOutcomes           []gherkin.Step
 }
 
 func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prompt string, observer Observer, safetyHandler SafetyHandler, opts RunOptions) error {
@@ -402,6 +517,14 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	})
 	ctx = WithSecretStore(ctx, opts.Secrets)
 
+	var monitor *InvariantMonitor
+	if opts.Invariants != nil {
+		monitor = NewInvariantMonitor(*opts.Invariants, opts.Secrets)
+		if err := monitor.Attach(ctx); err != nil {
+			emit(EventLog, fmt.Sprintf("Warning: failed to attach invariant monitor: %v", err), nil)
+		}
+	}
+
 	// Ensure the target is initialized with the long-lived context and enforce
 	// an exact 1280x1024 CSS viewport for managed browsers. WindowSize alone
 	// includes Chrome window chrome on macOS / new-headless mode, yielding an
@@ -502,6 +625,13 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	pfCancel()
 	emit(EventStatus, "Environment ready.", nil)
 
+	// Track latest browser state and redacted action summaries for Layer 3 verification.
+	var lastScreenshot []byte
+	var lastAXT string
+	lastURL := finalURL
+	var actionSummaries []string
+	goalAchieved := false
+
 	var history []*genai.Content
 
 	// Initial user message (scrub any raw registered secret values if accidentally pasted).
@@ -548,6 +678,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 		}
 	}
 	if len(buf) > 0 {
+		lastScreenshot = buf
 		history[0].Parts = append(history[0].Parts, &genai.Part{
 			InlineData: &genai.Blob{
 				MIMEType: "image/png",
@@ -563,6 +694,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 		axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight)
 		if err == nil {
 			if b, err := json.Marshal(axTree); err == nil {
+				lastAXT = string(b)
 				history[0].Parts = append(history[0].Parts, &genai.Part{
 					Text: fmt.Sprintf("Accessibility Tree (Semantic View):\n%s", string(b)),
 				})
@@ -609,6 +741,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	// thrash tracks recent (action, url) pairs to detect stuck loops.
 	thrash := newThrashWindow(9) // 9-entry window to catch a 3-cycle repeat
 
+turnLoop:
 	for i := 0; i < maxTurns; i++ {
 		emit(EventStatus, fmt.Sprintf("Turn %d/%d: Sending request...", i+1, maxTurns), nil)
 
@@ -646,7 +779,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 		if len(resp.Candidates) == 0 {
 			emit(EventLog, fmt.Sprintf("No candidates returned. Response: %+v", resp), nil)
-			break
+			break turnLoop
 		}
 		cand := resp.Candidates[0]
 		emit(EventLog, fmt.Sprintf("Candidate 0 FinishReason: %s", cand.FinishReason), nil)
@@ -658,7 +791,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 			emit(EventPromptInjection, fmt.Sprintf("Prompt injection detected (FinishReason: %s). Terminating session to protect against malicious page content.", cand.FinishReason), map[string]any{
 				"finish_reason": string(cand.FinishReason),
 			})
-			return nil
+			break turnLoop
 		}
 
 		// Add model response to history
@@ -727,6 +860,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 			if execErr != nil {
 				log.Printf("Execute error: %v", execErr)
 			}
+			actionSummaries = append(actionSummaries, formatActionSummary(i+1, fc, actionName, resultMap, execErr, opts.Secrets))
 			if actionName == "webmcp_execute_tool" && resultMap != nil {
 				if outMap, ok := resultMap["output"].(map[string]any); ok {
 					if ro, _ := outMap["read_only"].(bool); ro {
@@ -749,12 +883,12 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 				if safetyHandler == nil {
 					emit(EventStatus, "No SafetyHandler registered — cannot auto-approve require_confirmation. Terminating.", nil)
-					return nil
+					break turnLoop
 				}
 
 				if !safetyHandler(explanation) {
 					emit(EventStatus, "User denied safety request. Terminating.", nil)
-					return nil
+					break turnLoop
 				}
 				emit(EventStatus, "Safety request approved. Proceeding.", nil)
 			}
@@ -763,6 +897,9 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 			newBuf, shotErr := capturePostActionScreenshot(ctx, i, ac, outputDir, emit, opts.DebugScreenshots)
 			if shotErr != nil {
 				emit(EventError, "Failed to capture post-action screenshot", shotErr)
+			}
+			if len(newBuf) > 0 {
+				lastScreenshot = newBuf
 			}
 
 			// Debug DOM content
@@ -803,6 +940,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 			if u, ok := resultMap["url"].(string); ok && u != "" {
 				turnURL = u
+				lastURL = u
 			}
 
 			// --- hyt.5: Loop / thrash detection ---
@@ -827,6 +965,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight)
 				if err == nil {
 					if b, err := json.Marshal(axTree); err == nil {
+						lastAXT = string(b)
 						emit(EventLog, "AXTree captured for this interaction turn", nil)
 						turnExtraParts = append(turnExtraParts, &genai.Part{
 							Text: fmt.Sprintf("Accessibility Tree (Semantic View):\n%s", string(b)),
@@ -866,15 +1005,103 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 			history = append(history, buildTurnResponseContents(turnResponseParts, turnExtraParts)...)
 		}
+		// Layer 1 continuous invariants check after post-action state settles.
+		if monitor != nil && hallucinatedName == "" {
+			violations := monitor.CheckTurn(ctx, i+1)
+			for _, v := range violations {
+				emit(EventInvariant, fmt.Sprintf("Invariant violation [%s] (turn %d): %s", v.Kind, v.Turn, v.Message), v)
+			}
+		}
+
 		// Prune old screenshots to save context window
 		pruneOldScreenshots(history, maxScreenshots)
 
 		if !hasToolCalls {
+			goalAchieved = true
 			emit(EventStatus, "Goal Achieved.", nil)
-			break
+			break turnLoop
 		}
 		if i == maxTurns-1 {
 			emit(EventStatus, "Max Turns Reached.", nil)
+		}
+	}
+
+	// Post-session verification: Layer 1 (InvariantMonitor) + Layer 3 (VerifyThenSteps).
+	var invReport *InvariantReport
+	var verReport *VerificationReport
+	var verErrStr string
+
+	if monitor != nil {
+		rep := monitor.Finalize()
+		invReport = &rep
+		invStatus := "PASSED"
+		if !invReport.Passed {
+			invStatus = fmt.Sprintf("FAILED (%d violation(s))", len(invReport.Violations))
+		}
+		emit(EventInvariant, fmt.Sprintf("Invariants %s (%d checks run)", invStatus, invReport.ChecksRun), invReport)
+	}
+
+	if len(opts.VerifyOutcomes) > 0 {
+		if goalAchieved {
+			// Refresh final URL and AXT with bounded read-only probes so Layer 3
+			// sees the exact terminal page state even if --axt was false or the
+			// last action was a navigation.
+			urlCtx, urlCancel := context.WithTimeout(ctx, 5*time.Second)
+			if u, err := chromedp.Run(urlCtx, chromedp.Location()); err == nil && u != "" {
+				lastURL = u
+			}
+			urlCancel()
+
+			if axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight); err == nil {
+				if raw, err := json.Marshal(axTree); err == nil {
+					lastAXT = string(raw)
+				}
+			}
+
+			verifyCtx, verifyCancel := context.WithTimeout(ctx, 60*time.Second)
+			rep, err := VerifyThenSteps(
+				verifyCtx,
+				client,
+				modelName,
+				opts.VerifyOutcomes,
+				lastScreenshot,
+				lastAXT,
+				lastURL,
+				strings.Join(actionSummaries, "\n"),
+				opts.Secrets,
+			)
+			verifyCancel()
+
+			verReport = rep
+			if err != nil {
+				verErrStr = opts.Secrets.RedactString(err.Error())
+			}
+			if verReport != nil {
+				statusLabel := "PASSED"
+				if !verReport.Passed {
+					statusLabel = "FAILED"
+				} else if verReport.HasUnverifiable {
+					statusLabel = "PASSED (with unverifiable steps)"
+				}
+				emit(EventVerification, fmt.Sprintf("Verification %s: %s", statusLabel, verReport.Summary), verReport)
+			} else if verErrStr != "" {
+				emit(EventVerification, fmt.Sprintf("Verification error: %s", verErrStr), map[string]any{"error": verErrStr})
+			}
+		} else {
+			verReport = buildIncompleteVerificationReport(opts.VerifyOutcomes)
+			emit(EventVerification, fmt.Sprintf("Verification FAILED: %s", verReport.Summary), verReport)
+		}
+	}
+
+	if invReport != nil || verReport != nil || verErrStr != "" {
+		sv := &SessionVerification{
+			Invariants:   invReport,
+			Verification: verReport,
+			Error:        verErrStr,
+		}
+		sv.Passed = sv.ComputePassed()
+		if err := writeSessionVerification(sessionPath, sv, opts.Secrets); err != nil {
+			emit(EventError, fmt.Sprintf("Failed to write %s: %v", VerificationFileName, err), err)
 		}
 	}
 
