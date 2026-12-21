@@ -85,6 +85,7 @@ func init() {
 
 	// Register all subcommands.
 	rootCmd.AddCommand(runCmd)
+	rootCmd.AddCommand(testCmd)
 	rootCmd.AddCommand(configCmd)
 	rootCmd.AddCommand(serveCmd)
 	rootCmd.AddCommand(sessionsCmd)
