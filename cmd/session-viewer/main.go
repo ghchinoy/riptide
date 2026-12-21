@@ -15,13 +15,22 @@
 package main
 
 import (
+	"flag"
+	"fmt"
 	"log"
 
 	"github.com/ghchinoy/riptide/pkg/viewer"
 )
 
 func main() {
-	if err := viewer.Start(":8083"); err != nil {
+	port := flag.Int("port", 8083, "Port to listen on")
+	sessionsDir := flag.String("sessions-dir", "", "Directory containing recorded sessions (default: ./sessions)")
+	flag.Parse()
+
+	if err := viewer.StartWithConfig(viewer.Config{
+		Addr:        fmt.Sprintf(":%d", *port),
+		SessionsDir: *sessionsDir,
+	}); err != nil {
 		log.Fatalf("Session viewer failed: %v", err)
 	}
 }

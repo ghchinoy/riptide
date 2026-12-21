@@ -378,6 +378,7 @@ func formatActionSummary(turn int, fc *genai.FunctionCall, actionName string, re
 // RunOptions encapsulates all runtime configuration parameters for computer.Run.
 type RunOptions struct {
 	MakeGif                  bool
+	MakeVideo                bool
 	ShowBrowser              bool
 	DebugScreenshots         bool
 	UserAgent                string
@@ -545,6 +546,31 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	if isAttachingToExistingTab {
 		if dims, err := chromedp.Run(ctx, chromedp.Evaluate[[]int](`[window.innerWidth, window.innerHeight]`)); err == nil && len(dims) == 2 && dims[0] > 0 && dims[1] > 0 {
 			vpWidth, vpHeight = dims[0], dims[1]
+		}
+	}
+
+	if opts.MakeVideo {
+		videoPath := filepath.Join(sessionPath, "session.mp4")
+		recorder := NewScreencastRecorder(videoPath, ScreencastOptions{
+			MaxWidth:  vpWidth,
+			MaxHeight: vpHeight,
+		})
+		if err := recorder.Start(ctx); err != nil {
+			emit(EventLog, fmt.Sprintf("Warning: video capture disabled (%v)", err), nil)
+		} else {
+			emit(EventStatus, fmt.Sprintf("Recording video via CDP screencast to %s", videoPath), nil)
+			defer func() {
+				stats, stopErr := recorder.Stop()
+				if stopErr != nil {
+					emit(EventError, "Error finalizing video recording", stopErr)
+					return
+				}
+				if stats.Frames == 0 {
+					emit(EventLog, "Video capture finished with 0 frames; skipped session.mp4", nil)
+					return
+				}
+				emit(EventStatus, fmt.Sprintf("Video recorded: %s (%d frames, %d dropped)", videoPath, stats.Frames, stats.Dropped), nil)
+			}()
 		}
 	}
 

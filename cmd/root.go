@@ -115,6 +115,7 @@ func initViper() {
 	viper.SetDefault("session.transparent_ua", true)
 	viper.SetDefault("session.user_agent", DefaultChromeUA)
 	viper.SetDefault("session.gif", false)
+	viper.SetDefault("session.video", false)
 	viper.SetDefault("session.show_browser", false)
 	viper.SetDefault("session.mode", "default")
 	viper.SetDefault("tui.enabled", true)

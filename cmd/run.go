@@ -94,6 +94,7 @@ func init() {
 	f.Int("max-turns", 0, "Maximum interaction turns (0 = use config/default)")
 	f.Int("max-screenshots", 0, "Screenshots to keep in context (0 = use config/default)")
 	f.Bool("gif", false, "Generate a session.gif replay")
+	f.Bool("video", false, "Record a continuous session.mp4 via CDP Page.startScreencast + ffmpeg")
 	f.Bool("show-browser", false, "Show the Chrome window (disable headless)")
 	f.Bool("axt", false, "Inject Accessibility Tree alongside screenshots")
 	f.Bool("webmcp", true, "Enable automatic WebMCP tool discovery and execution (session.webmcp)")
@@ -175,6 +176,7 @@ func runSession(cmd *cobra.Command, _ []string) error {
 	maxTurns := resolveInt("max-turns", "session.max_turns")
 	maxScreenshots := resolveInt("max-screenshots", "session.max_screenshots")
 	makeGif := resolveBool("gif", "session.gif")
+	makeVideo := resolveBool("video", "session.video")
 	showBrowser := resolveBool("show-browser", "session.show_browser")
 	useAXT := resolveBool("axt", "session.axt")
 	useWebMCP := resolveBool("webmcp", "session.webmcp")
@@ -253,7 +255,10 @@ func runSession(cmd *cobra.Command, _ []string) error {
 	if serve {
 		port := fmt.Sprintf(":%d", viper.GetInt("viewer.port"))
 		go func() {
-			if err := viewer.Start(port); err != nil {
+			if err := viewer.StartWithConfig(viewer.Config{
+				Addr:        port,
+				SessionsDir: sessionsDir,
+			}); err != nil {
 				log.Printf("Session viewer error: %v", err)
 			}
 		}()
@@ -300,6 +305,7 @@ func runSession(cmd *cobra.Command, _ []string) error {
 
 	opts := computer.RunOptions{
 		MakeGif:                  makeGif,
+		MakeVideo:                makeVideo,
 		ShowBrowser:              showBrowser,
 		DebugScreenshots:         debugScreenshots,
 		UserAgent:                ua,
