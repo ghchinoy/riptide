@@ -122,6 +122,45 @@ go run ./cmd/testserver &
 riptide run --prompt "Go to http://localhost:8080, enter 'Agent Smith' as the name, and click Submit." --gif
 ```
 
+## Behavioral Testing (Gherkin + 3-Layer Verification)
+
+Riptide executes Gherkin `.feature` scenarios natively (via official pure-Go Cucumber parsing and Pickle expansion) and grades runs with a **3-layer verification oracle**:
+
+- **Layer 1 (Continuous CDP Invariants):** Monitors every turn for uncaught JS exceptions, console errors, secret leaks, and optional declarative `always`/`eventually` JS predicates (`--invariants`).
+- **Layer 2 (Deterministic Action-Trace Assertions):** Validates outcomes, required/forbidden tools (including `webmcp_execute_tool:<name>`), clicks, and typed text from `session.log` and testserver ground truth.
+- **Layer 3 (Read-Only Structured `Then` Verification):** Runs a final zero-tool JSON verification turn against the screenshot, Accessibility Tree, URL, and action summary, assigning `pass`, `fail`, or `unverifiable` per `Then` step (`--verify`) and persisting `sessions/<uuid>/verification.json`.
+
+### Single Scenario (`riptide run --feature`)
+
+```bash
+# Run a single scenario filtered by tag or scenario name (defaults to --mode bdd, --invariants, --verify)
+riptide run --feature suites/webmcp-live/webmcp-studio.feature --tags "@safety"
+
+riptide run --feature suites/webmcp-live/webmcp-studio.feature \
+  --scenario "Full WebMCP tool matrix" \
+  --secret-env GEMINI_API_KEY \
+  --allow-consequential-webmcp \
+  --max-turns 32
+```
+
+### Test Suites & CI (`riptide test`)
+
+```bash
+# Preview the expanded matrix without GCP credentials or launching Chrome
+riptide test suites/behavioral/suite.json --dry-run
+
+# Run an offline behavioral suite and emit JSON, Markdown, and JUnit XML reports
+riptide test suites/behavioral/suite.json \
+  --format json,markdown,junit \
+  --output reports/behavioral
+
+# Run a tag-filtered subset of a .feature file, directory, or suite.json manifest
+riptide test suites/webmcp-live/suite.json --tags "@offline-capable"
+riptide test suites/webmcp-live/suite.json --tags "@live-api" --secret-env GEMINI_API_KEY
+```
+
+See the [Behavioral Testing Guide](docs/behavioral_testing.md) for Gherkin authoring, full `riptide test` flags, CI exit codes, and standalone Bombadil fuzzing, or inspect the shipped reference suites in [`suites/behavioral/`](suites/behavioral/README.md) and [`suites/webmcp-live/`](suites/webmcp-live/README.md).
+
 ## Supported Actions
 
 Riptide implements **100% of the standard Gemini Computer Use toolset**, augmented with advanced heuristics for reliability and Custom Skills for deeper programmatic context.
@@ -140,22 +179,32 @@ For a comprehensive matrix of every tool, alias, and capability, see the [Riptid
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
-| `-prompt` | (none) | **Mandatory**. The instruction for the agent. |
-| `-tui` | `true` | Use the interactive Terminal UI. |
-| `-quit-on-exit` | `false` | Automatically exit the TUI when the session finishes. |
-| `-gif` | `false` | Generate a `session.gif` replay of the run. |
-| `-max-turns` | `20` | Hard limit on the number of turns to prevent runaway costs. |
-| `-max-screenshots` | `3` | Number of recent screenshots to keep in history context. Lower values save tokens. |
-| `-sessions-dir` | `sessions` | Directory to store session logs and screenshots. |
-| `-high-contrast`| `false` | Use a high-contrast theme for the TUI (improves accessibility). |
-| `-user-agent` | (Chrome/macOS) | Custom User Agent string to use for the browser session. |
-| `-transparent-ua`| `true` | Append Riptide identification to the User Agent (polite mode). |
-| `-axt` | `true` | Capture and inject the Accessibility Tree (AXTree) for semantic reasoning. |
-| `-model` | `gemini-helium` | Gemini model to use for computer use. Overrides the `model.name` config key for this run only. Supports native Gemini Computer Use models (`gemini-helium`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash`); legacy preview and deprecated 3.5 models print a warning. |
-| `-thinking-budget` | `8192` | Token budget for the model's internal reasoning per turn. Overrides the `model.thinking_budget` config key for this run only. |
-| `-attach` | (none) | CDP URL of a running Chrome instance to attach to (e.g. `http://localhost:9222`). |
-| `-tab-id` | (none) | Target ID of a specific open tab to attach to (requires `--attach`). |
-| `-tab-url-match` | (none) | Substring match to select an open tab by URL (requires `--attach`). |
+| `--prompt` / `-p` | (none) | Task instruction for `riptide run` (mutually exclusive with `--feature`; one required). |
+| `--feature` | (none) | Path to a Gherkin `.feature` file to execute a single scenario from (mutually exclusive with `--prompt`). |
+| `--scenario` | (none) | Case-insensitive scenario name filter when using `--feature`. |
+| `--tags` | (none) | Cucumber tag expression filter (e.g. `@offline-capable`, `not @live-api`) for `--feature` or `riptide test`. |
+| `--mode` | `default` (`bdd` with `--feature`) | Operation mode: `default`, `audit`, or `bdd`. |
+| `--invariants` | `false` (`true` with `--feature`) | Enable Layer 1 continuous CDP invariants (`--invariants=false` disables). |
+| `--verify` | `true` | Enable Layer 3 read-only `Then` step verification for `--feature` and `riptide test`. |
+| `--tui` | `true` | Use the interactive Terminal UI. |
+| `--quit-on-exit` | `false` | Automatically exit the TUI when the session finishes. |
+| `--gif` | `false` | Generate a `session.gif` replay of the run. |
+| `--max-turns` | `20` | Hard limit on the number of turns to prevent runaway costs. |
+| `--max-screenshots` | `3` | Number of recent screenshots to keep in history context. Lower values save tokens. |
+| `--high-contrast` | `false` | Use a high-contrast theme for the TUI (improves accessibility). |
+| `--user-agent` | (Chrome/macOS) | Custom User Agent string to use for the browser session. |
+| `--transparent-ua` | `true` | Append Riptide identification to the User Agent (polite mode). |
+| `--axt` | `true` | Capture and inject the Accessibility Tree (AXTree) for semantic reasoning. |
+| `--webmcp` | `true` | Enable automatic WebMCP tool discovery and execution. |
+| `--allow-consequential-webmcp` | `false` | Auto-approve WebMCP tools with `annotations.consequentialHint` (default: require confirmation / fail closed in CI). |
+| `--secret` / `--secret-file` / `--secret-env` | `[]` | Repeatable BYOK session secrets referenced as `{{secret:NAME}}` without exposing raw values to Vertex AI or logs. |
+| `--model` | `gemini-helium` | Gemini model to use for computer use. Overrides `model.name` for this run (`gemini-helium`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash`). |
+| `--thinking-level` / `--thinking-budget` | `LOW` / `0` | Internal reasoning level (`MINIMAL\|LOW\|MEDIUM\|HIGH\|XHIGH`) or token budget (mutually exclusive). |
+| `--attach` | (none) | CDP URL of a running Chrome instance to attach to (e.g. `http://localhost:9222`). |
+| `--tab-id` | (none) | Target ID of a specific open tab to attach to (requires `--attach`). |
+| `--tab-url-match` | (none) | Substring match to select an open tab by URL (requires `--attach`). |
+
+For `riptide test` suite flags (`--scenarios`, `--models`, `--thinking-levels`, `--format`, `--output`, `--json-out`, `--markdown-out`, `--junit-out`, `--dry-run`), see the [Behavioral Testing Guide](docs/behavioral_testing.md).
 
 Both the model name, thinking budget, and attach settings can also be set persistently via `~/.config/riptide/config.yaml` (`model.name`, `model.thinking_budget`, `browser.attach_url`) or `riptide config set browser.attach_url <url>`.
 
@@ -225,6 +274,7 @@ This repository is structured to be extended.
 ## Artifacts & Outputs
 All run data is organized by **Session UUID** in the configured sessions directory (default `sessions/`):
 *   `sessions/<uuid>/session.log`: The full interaction log.
+*   `sessions/<uuid>/verification.json`: Layer 1 continuous CDP invariant report and Layer 3 structured `Then` step verdicts (secret-redacted, written when `--invariants` or `--verify` is active).
 *   `sessions/<uuid>/session.gif`: A full video replay of the task (if enabled).
 *   `sessions/<uuid>/screenshots/`:
     *   `turn_N_post.png`: Snapshots taken immediately after every action.
@@ -248,6 +298,9 @@ Riptide is structured around the six runtime responsibilities of an agent harnes
 *   `github.com/chromedp/chromedp`: High-performance Chrome DevTools Protocol client.
 
 ## Documentation
+*   [Documentation Index](docs/README.md): Full guide, ADR, validation, and blog index.
+*   [Behavioral Testing Guide](docs/behavioral_testing.md): Authoring Gherkin `.feature` files, 3-layer verification oracle, CI suite runs, and standalone Bombadil fuzzing.
+*   [Behavioral Testing ADR](docs/behavioral_testing_adr.md): Architectural decision record for Gherkin BDD vs. Bombadil LTL.
 *   [Architectural Concepts](docs/concepts.md): Deep dive into the "Browser OS" model.
 *   [Lessons Learned](docs/lessons_learned.md): Solutions for coordinate drift and focus issues.
 

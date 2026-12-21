@@ -1,6 +1,6 @@
 # ADR: Behavioral Test Execution in Riptide (Gherkin BDD vs. Bombadil LTL)
 
-**Status:** Accepted (`riptide-pi8.5`)
+**Status:** Implemented (`riptide-pi8`)
 **Date:** 2026-12-20
 **Epic:** `riptide-pi8` — Behavioral Test Execution (Gherkin / Bombadil — Single & Suite)
 **Reference Fixtures:** `cmd/testserver`, `~/projects/webmcp-live/tests/agent-scenarios/` (`riptide-74d`)
@@ -160,3 +160,19 @@ Preserve clean separation between "run one interactive/headless session" and "ru
 - **Prompt → Gherkin Rewriter** (`riptide-pi8.4`) — revisit only after Gherkin execution proves reliable.
 - **Step-by-step turn injection mode** — revisit only if empirical runs in Phase 4a/4b show compiled-scenario prompts drifting on long `When` sequences.
 - **Direct Bombadil CLI/CDP bridging** — keep Bombadil standalone unless a concrete need arises after Phase 4.
+
+---
+
+## 6. As-Built Notes
+
+All five implementation phases of `riptide-pi8` shipped cleanly with the following refinements relative to the initial ADR draft:
+
+1. **Pure-Go Gherkin Stack (`pkg/gherkin`):** Implemented with `github.com/cucumber/gherkin/go/v43` (`v43.1.2`), `github.com/cucumber/messages/go/v35` (`v35.0.0`), and `github.com/cucumber/tag-expressions/go/v11` (`v11.2.0`). Pickle compilation expands `Background:`, `Scenario Outline` / `Examples:`, inherited Feature/Rule `@tags`, `DataTables`, and `DocStrings` with zero external runtime dependencies.
+2. **3-State `Then` Verdicts (`pkg/computer/verify.go`):** Refined the Layer 3 JSON schema from binary `passed: bool` per step to a 3-state `status` enum (`"pass" | "fail" | "unverifiable"`) plus top-level `has_unverifiable`. Empirical live runs against `webmcp-live` (`@creative`) confirmed this prevents both fabricated passes and false failures on assertions outside browser observability (such as backend server INFO logs).
+3. **Session Persistence & Harness Events (`pkg/computer/invariants.go`, `pkg/computer/computer.go`, `pkg/computer/events.go`):** Combined Layer 1 (`InvariantReport`) and Layer 3 (`VerificationReport`) verdicts persist to secret-redacted `sessions/<uuid>/verification.json` (`computer.VerificationFileName` / `SessionVerification`), and emit structured `EventInvariant` and `EventVerification` harness events.
+4. **Unified Trace Assertions & Suite Runner (`pkg/results/assertions.go`, `pkg/suite`, `cmd/test.go`):** Layer 2 trace assertions (`expected_outcomes`, `required_tools`, `forbidden_tools`, `allowed_tools_only`, `forbidden_log_substrings`, `min_clicks`, `expected_type`) support both standard tool names and qualified WebMCP names (`webmcp_execute_tool:<name>` / `webmcp:<name>`). Both `riptide test` and legacy `suites/runner/main.go` share `pkg/suite` for manifest loading, matrix expansion, and JSON/Markdown/JUnit XML reporting.
+5. **Shipped Reference Suites & User Guide:**
+   - Offline testserver suite: [`suites/behavioral/`](../suites/behavioral/README.md) (5 tagged scenarios against in-process `httptest` fixtures).
+   - Real-world WebMCP acceptance suite: [`suites/webmcp-live/`](../suites/webmcp-live/README.md) (vendored `webmcp-studio.feature` + `suite.json` with 3 declarative `always`/`eventually` JS predicates and 16-tool matrix assertions).
+   - User & CI guide (including standalone Bombadil companion usage): [`docs/behavioral_testing.md`](behavioral_testing.md).
+6. **Deferred Items Unchanged:** Scout Mode (`riptide-pi8.1`), Prompt → Gherkin Rewriter (`riptide-pi8.4`), step-by-step turn injection, and direct Bombadil CLI/CDP bridging remain intentionally deferred.
