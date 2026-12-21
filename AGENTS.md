@@ -138,6 +138,44 @@ To generate `CHANGELOG.md` from closed tasks:
 bd list --status closed --json | jq -r 'sort_by(.closed_at) | reverse | map(select(.closed_at != null)) | group_by(.closed_at[0:10]) | reverse | .[] | "## " + (.[0].closed_at[0:10]) + "\n" + (map("- " + .title + " (" + .id + ")") | join("\n")) + "\n"' > CHANGELOG.md
 ```
 
+## §0 Coordinator Startup Checklist (`/swarm` + `bd`)
+
+Before spawning any worker:
+1. Run `swarm(action="models", all=true)` to verify exact model identifiers.
+2. Verify canonical Dolt server is running (check stdout for `Dolt server: running`; `bd dolt status` always exits `0`).
+3. Inspect `bd ready --json` (unsandboxed) and group leaf tasks into conflict-free waves with **strictly disjoint owned file paths**.
+4. Write `<appData>/brain/<conversation-id>/.system_generated/swarm/plan.json` and update it as waves shift.
+5. Route models intentionally: fast/focused model (e.g., `gemini-helium`) for spec-complete leaf tasks; stronger reasoning model for Coordinator, `verifier`, cross-module wiring, and complex UI.
+6. Keep final-wave authors parked (`waiting`) until `verifier` signs off, then merge, close the epic, run `bd export` / `bd sync`, post a single `[done] <summary>` (no `@mention`), and kill finished workers.
+
+## Swarm + Beads (`bd`) Protocol
+
+When executing epics via `/swarm` with `bd`, all agents follow these rules:
+
+1. **Single Dolt Server Topology (Always Unsandboxed, `zsh`-Safe):**
+   - `.beads/dolt/` and `.beads/dolt-server.port` are gitignored and live **only** in the canonical repo root (`/Users/ghchinoy/projects/riptide`).
+   - Every agent MUST run `bd` **unsandboxed** (`BypassSandbox: true`) against the canonical root using a shell function (never `BD="..."`, which breaks word-splitting in `zsh`):
+     ```bash
+     export BEADS_ACTOR="swarm:<roster-name>"
+     export BEADS_DOLT_AUTO_START=false
+     export BEADS_DOLT_SERVER_PORT="$(cat /Users/ghchinoy/projects/riptide/.beads/dolt-server.port)"
+     bd_repo() { bd -C /Users/ghchinoy/projects/riptide "$@"; }
+     ```
+   - Never run bare `bd` inside a `share`/`branch` worktree, never start a second `dolt sql-server`, and never run `bd` inside a sandbox (sandboxed `EPERM` probes delete `.beads/dolt-server.pid`/`.port` and lock out sibling workers).
+2. **Task Lifecycle (Option A: Self-Closing Leaf Tasks + Verifier Gate):**
+   - **Author workers (`workspace: "share"`):** Claim before coding (`bd_repo update <id> --claim`). File discovered bugs under `<epic-id>` with `--deps "discovered-from:<id>"`. When local gates pass, commit cleanly (excluding `.beads/`), comment branch/SHA/commands, close your leaf task (`bd_repo close <id> --reason "..."`), and `@coordinator [done]`.
+   - **Prompt-timeout fallback:** If an unsandboxed `bd_repo` call times out waiting for approval, commit cleanly on your branch and post `@coordinator [done]` with the task ID and commit SHA so the Coordinator can close it under `BEADS_ACTOR="swarm:<roster-name>"`.
+   - **Verifier (`workspace: "inherit"`, `BEADS_ACTOR="swarm:verifier"`):** Runs full repo gates plus an explicit CLI/Contract Check on the merged canonical tree. Files blocking P1 bugs (`--deps "blocks:<epic-id>"`) and `@mentions` the responsible parked author, or comments sign-off on `<epic-id>` and `@coordinator`.
+   - **Coordinator (`workspace: "inherit"`):** Dispatches waves with strictly disjoint owned paths, merges branches, triggers `verifier`, and is the only agent that closes parent epics.
+3. **Single-Writer Rule for `.beads/` (Coordinator-Only Export & Sync):**
+   - Workers MUST NOT modify, stage, or commit `.beads/` files, and MUST NOT run `bd sync` or `bd export`. Only the Coordinator exports `.beads/issues.jsonl` and runs `bd sync` at wave/epic checkpoints.
+4. **Dual-Channel Etiquette:**
+   - Swarm board = real-time wakeup (`@coordinator`, `@verifier`, `@<worker>`); `bd` = durable ledger. Update both on every handoff.
+5. **Project Quality Gates:**
+   - Build & vet: `go vet ./... && go build ./...`
+   - Go tests (pure-unit sandboxed; Chrome/httptest integration unsandboxed): `go test -race -short ./pkg/... ./cmd/... ./suites/...`
+   - Frontend (when `frontend/` touched): `cd frontend && npm test && npm run build`
+
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:7510c1e2 -->
 ## Beads Issue Tracker
 
