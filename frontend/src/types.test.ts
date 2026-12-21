@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   alertLabel,
   alertTone,
+  computeCumulativeTelemetry,
   formatLatency,
   formatTokens,
   splitThought,
@@ -41,5 +42,43 @@ describe('viewer telemetry formatters', () => {
       isThought: false,
       text: 'There are 17 tools and 0 assets.',
     });
+  });
+
+  it('computes cumulative turn telemetry percentages accurately', () => {
+    const turns = [
+      {
+        index: 1,
+        thinking: [],
+        action: 'navigate',
+        screenshot: 'screenshots/turn_1_post.png',
+        full_page: 'screenshots/turn_1_full.png',
+        model_latency_ms: 2000,
+        tokens: { prompt: 4000, candidates: 50, thoughts: 50, cached: 0, total: 5000 },
+        webmcp_events: ['manifest'],
+      },
+      {
+        index: 2,
+        thinking: [],
+        action: 'webmcp_execute_tool',
+        screenshot: 'screenshots/turn_2_post.png',
+        full_page: 'screenshots/turn_2_full.png',
+        model_latency_ms: 6000,
+        tokens: { prompt: 14000, candidates: 100, thoughts: 100, cached: 0, total: 15000 },
+        alerts: [{ turn: 2, kind: 'safety', message: 'Confirm delete' }],
+      },
+    ];
+    const atTurn1 = computeCumulativeTelemetry(turns, 0);
+    expect(atTurn1.tokens).toBe(5000);
+    expect(atTurn1.totalTokens).toBe(20000);
+    expect(atTurn1.tokenPercent).toBe(25);
+    expect(atTurn1.latencyPercent).toBe(25);
+    expect(atTurn1.webmcpCount).toBe(1);
+    expect(atTurn1.alertCount).toBe(0);
+
+    const atTurn2 = computeCumulativeTelemetry(turns, 1);
+    expect(atTurn2.tokens).toBe(20000);
+    expect(atTurn2.tokenPercent).toBe(100);
+    expect(atTurn2.latencyPercent).toBe(100);
+    expect(atTurn2.alertCount).toBe(1);
   });
 });

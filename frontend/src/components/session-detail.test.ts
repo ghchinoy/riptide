@@ -190,4 +190,39 @@ describe('<session-detail>', () => {
     expect(el.session?.turns?.length).toBe(1);
     expect(el.shadowRoot!.textContent).toContain('6.4k');
   });
+
+  it('switches to Replay mode and forwards lightbox events from <session-replay>', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({ ...SAMPLE_SESSION, has_gif: true, gif_path: 'session.gif' }),
+      }),
+    );
+
+    const el = document.createElement('session-detail') as SessionDetail;
+    el.sessionId = 'sess-webmcp-01';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.session?.id).toBe('sess-webmcp-01');
+    });
+
+    el.viewMode = 'replay';
+    await el.updateComplete;
+
+    const replay = el.shadowRoot!.querySelector('session-replay');
+    expect(replay).not.toBeNull();
+    replay!.dispatchEvent(
+      new CustomEvent('replay-open-lightbox', {
+        detail: { src: '/api/v1/sessions/sess-webmcp-01/session.gif', label: 'GIF Replay' },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+    await el.updateComplete;
+    expect(el.lightboxOpen).toBe(true);
+    expect(el.lightboxSrc).toContain('session.gif');
+  });
 });

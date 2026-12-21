@@ -65,6 +65,10 @@ export interface SessionSummary {
   total_model_latency_ms?: number;
   webmcp_count?: number;
   alert_count?: number;
+  has_gif?: boolean;
+  gif_path?: string;
+  has_video?: boolean;
+  video_path?: string;
 }
 
 export interface RawEvent {
@@ -151,4 +155,65 @@ export function splitThought(raw: string): { isThought: boolean; text: string } 
     return { isThought: true, text: raw.slice(prefix.length).trim() };
   }
   return { isThought: false, text: raw.trim() };
+}
+
+export interface CumulativeTelemetry {
+  tokens: number;
+  promptTokens: number;
+  thoughtTokens: number;
+  latencyMs: number;
+  webmcpCount: number;
+  alertCount: number;
+  totalTokens: number;
+  totalLatencyMs: number;
+  tokenPercent: number;
+  latencyPercent: number;
+}
+
+export function computeCumulativeTelemetry(
+  turns: Turn[] | undefined,
+  upToIndex: number,
+): CumulativeTelemetry {
+  const list = turns ?? [];
+  let tokens = 0;
+  let promptTokens = 0;
+  let thoughtTokens = 0;
+  let latencyMs = 0;
+  let webmcpCount = 0;
+  let alertCount = 0;
+  let totalTokens = 0;
+  let totalLatencyMs = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    const tTok = t.tokens?.total ?? 0;
+    const tLat = t.model_latency_ms ?? 0;
+    totalTokens += tTok;
+    totalLatencyMs += tLat;
+    if (i <= upToIndex) {
+      tokens += tTok;
+      promptTokens += t.tokens?.prompt ?? 0;
+      thoughtTokens += t.tokens?.thoughts ?? 0;
+      latencyMs += tLat;
+      webmcpCount += t.webmcp_events?.length ?? 0;
+      alertCount += t.alerts?.length ?? 0;
+    }
+  }
+
+  const tokenPercent = totalTokens > 0 ? Math.min(100, Math.round((tokens / totalTokens) * 100)) : 0;
+  const latencyPercent =
+    totalLatencyMs > 0 ? Math.min(100, Math.round((latencyMs / totalLatencyMs) * 100)) : 0;
+
+  return {
+    tokens,
+    promptTokens,
+    thoughtTokens,
+    latencyMs,
+    webmcpCount,
+    alertCount,
+    totalTokens,
+    totalLatencyMs,
+    tokenPercent,
+    latencyPercent,
+  };
 }

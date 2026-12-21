@@ -35,12 +35,14 @@ import '@ghchinoy/lustrous-lit/components/lustrous-icon';
 import '@ghchinoy/lustrous-lit/components/lustrous-icon-button';
 import '@ghchinoy/lustrous-lit/components/lustrous-photo-lightbox';
 import '@ghchinoy/lustrous-lit/components/lustrous-pressable';
+import '@ghchinoy/lustrous-lit/components/lustrous-segmented-control';
 import '@ghchinoy/lustrous-lit/components/lustrous-side-panel';
 import '@ghchinoy/lustrous-lit/components/lustrous-spinner';
 import '@ghchinoy/lustrous-lit/components/lustrous-tabs';
 import '@ghchinoy/lustrous-lit/components/lustrous-text';
 import '@ghchinoy/lustrous-lit/components/lustrous-togglable-icon-button';
 import '@ghchinoy/lustrous-lit/components/lustrous-tooltip';
+import './session-replay';
 
 import {
   type LiveEvent,
@@ -74,6 +76,7 @@ export class SessionDetail extends LustrousElement {
   @state() error = '';
   @state() inspectorOpen = false;
   @state() inspectorTab = 'logs';
+  @state() viewMode: 'timeline' | 'replay' = 'timeline';
   @state() lightboxSrc = '';
   @state() lightboxLabel = '';
   @state() lightboxOpen = false;
@@ -815,6 +818,12 @@ export class SessionDetail extends LustrousElement {
                     ${s.model
                       ? html`<lustrous-badge tone="violet" icon="bolt">${s.model}</lustrous-badge>`
                       : nothing}
+                    ${s.has_gif
+                      ? html`<lustrous-badge tone="cobalt" icon="replay">GIF</lustrous-badge>`
+                      : nothing}
+                    ${s.has_video
+                      ? html`<lustrous-badge tone="emerald" icon="playArrow">Video</lustrous-badge>`
+                      : nothing}
                     ${s.timestamp
                       ? html`
                           <lustrous-text variant="caption" muted>
@@ -828,17 +837,33 @@ export class SessionDetail extends LustrousElement {
                   </lustrous-text>
                 </lustrous-flex>
 
-                <lustrous-tooltip content="Toggle telemetry & raw logs">
-                  <lustrous-togglable-icon-button
-                    icon="codeBlocks"
-                    aria-label="Toggle telemetry and raw logs inspector"
-                    ?selected=${this.inspectorOpen}
-                    @lustrous-change=${(e: CustomEvent<{ selected: boolean }>) => {
+                <lustrous-flex align="center" gap="s">
+                  <lustrous-segmented-control
+                    size="s"
+                    label="Session view mode"
+                    .options=${[
+                      { value: 'timeline', label: 'Timeline' },
+                      { value: 'replay', label: 'Replay' },
+                    ]}
+                    .value=${this.viewMode}
+                    @lustrous-change=${(e: CustomEvent<{ value: string }>) => {
                       if (e.target !== e.currentTarget) return;
-                      this.inspectorOpen = e.detail.selected;
+                      this.viewMode = e.detail.value as 'timeline' | 'replay';
                     }}
-                  ></lustrous-togglable-icon-button>
-                </lustrous-tooltip>
+                  ></lustrous-segmented-control>
+
+                  <lustrous-tooltip content="Toggle telemetry & raw logs">
+                    <lustrous-togglable-icon-button
+                      icon="codeBlocks"
+                      aria-label="Toggle telemetry and raw logs inspector"
+                      ?selected=${this.inspectorOpen}
+                      @lustrous-change=${(e: CustomEvent<{ selected: boolean }>) => {
+                        if (e.target !== e.currentTarget) return;
+                        this.inspectorOpen = e.detail.selected;
+                      }}
+                    ></lustrous-togglable-icon-button>
+                  </lustrous-tooltip>
+                </lustrous-flex>
               </lustrous-flex>
 
               ${this._renderTelemetrySummary(s)}
@@ -860,21 +885,34 @@ export class SessionDetail extends LustrousElement {
                   `
                 : nothing}
 
-              <lustrous-flex direction="column" gap="l">
-                ${s.turns && s.turns.length > 0
-                  ? s.turns.map((t) => this._renderTurnCard(s, t))
-                  : html`
-                      <lustrous-box
-                        background="surface-container-low"
-                        border-radius="l"
-                        padding="2xl"
-                      >
-                        <lustrous-text variant="body-medium" muted>
-                          No turns recorded yet.
-                        </lustrous-text>
-                      </lustrous-box>
-                    `}
-              </lustrous-flex>
+              ${this.viewMode === 'replay'
+                ? html`
+                    <session-replay
+                      .session=${s}
+                      .apiBase=${this.apiBase}
+                      .screenshotRevision=${this.screenshotRevision}
+                      @replay-open-lightbox=${(e: CustomEvent<{ src: string; label: string }>) => {
+                        this._openLightbox(e.detail.src, e.detail.label);
+                      }}
+                    ></session-replay>
+                  `
+                : html`
+                    <lustrous-flex direction="column" gap="l">
+                      ${s.turns && s.turns.length > 0
+                        ? s.turns.map((t) => this._renderTurnCard(s, t))
+                        : html`
+                            <lustrous-box
+                              background="surface-container-low"
+                              border-radius="l"
+                              padding="2xl"
+                            >
+                              <lustrous-text variant="body-medium" muted>
+                                No turns recorded yet.
+                              </lustrous-text>
+                            </lustrous-box>
+                          `}
+                    </lustrous-flex>
+                  `}
             </lustrous-flex>
           </lustrous-box>
         </lustrous-flex-item>
