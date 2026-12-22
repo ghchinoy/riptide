@@ -16,6 +16,9 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -42,10 +45,44 @@ type browserHandle struct {
 	ctxCancel   context.CancelFunc
 	browserCtx  context.Context
 
-	mu            sync.Mutex
-	captureSeq    int
-	lastCaptureID string
-	closed        bool
+	mu                 sync.Mutex
+	captureSeq         int
+	lastCaptureID      string
+	lastWebMCPDigest   string
+	lastWebMCPHasTools bool
+	closed             bool
+}
+
+// WebMCPToolsMode controls how WebMCP tool schemas are included in Mode B
+// browser snapshots.
+type WebMCPToolsMode string
+
+const (
+	// WebMCPToolsOnChange includes full schemas on first discovery and whenever
+	// the tool catalog changes; subsequent unchanged snapshots return compact
+	// tool names only.
+	WebMCPToolsOnChange WebMCPToolsMode = "on_change"
+	// WebMCPToolsFull always includes full WebMCP tool schemas.
+	WebMCPToolsFull WebMCPToolsMode = "full"
+	// WebMCPToolsNames includes only compact tool names and revision.
+	WebMCPToolsNames WebMCPToolsMode = "names"
+	// WebMCPToolsNone skips WebMCP tool discovery in the snapshot.
+	WebMCPToolsNone WebMCPToolsMode = "none"
+)
+
+func parseWebMCPToolsMode(raw string) (WebMCPToolsMode, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", string(WebMCPToolsOnChange):
+		return WebMCPToolsOnChange, nil
+	case string(WebMCPToolsFull):
+		return WebMCPToolsFull, nil
+	case string(WebMCPToolsNames):
+		return WebMCPToolsNames, nil
+	case string(WebMCPToolsNone):
+		return WebMCPToolsNone, nil
+	default:
+		return "", fmt.Errorf("invalid webmcp_tools_mode %q (expected on_change, full, names, or none)", raw)
+	}
 }
 
 func (h *browserHandle) close() {
@@ -74,44 +111,51 @@ func (h *browserHandle) nextCaptureIDLocked() string {
 // --- Mode B Tool Schemas ---
 
 type browserOpenInput struct {
-	URL              string   `json:"url,omitempty" jsonschema:"Initial URL to navigate to (optional when attach_url is used)"`
-	AttachURL        string   `json:"attach_url,omitempty" jsonschema:"CDP endpoint of an already-running Chrome instance"`
-	TabID            string   `json:"tab_id,omitempty" jsonschema:"Target ID to attach to (requires attach_url)"`
-	TabURLMatch      string   `json:"tab_url_match,omitempty" jsonschema:"URL substring to match an open tab (requires attach_url)"`
-	Width            int      `json:"width,omitempty" jsonschema:"Viewport width in CSS pixels (default 1280)"`
-	Height           int      `json:"height,omitempty" jsonschema:"Viewport height in CSS pixels (default 1024)"`
-	ShowBrowser      bool     `json:"show_browser,omitempty" jsonschema:"Show visible Chrome window instead of headless mode"`
-	IncludeAXT       bool     `json:"include_axt,omitempty" jsonschema:"Include simplified accessibility tree in the initial observation"`
-	IncludeDebugging bool     `json:"include_debugging,omitempty" jsonschema:"Expose annotations.debugging WebMCP tools on this handle"`
-	SecretFiles      []string `json:"secret_files,omitempty" jsonschema:"Session secrets loaded from disk as NAME=/path/to/file (usable as {{secret:NAME}} in browser_act)"`
-	SecretEnvs       []string `json:"secret_envs,omitempty" jsonschema:"Session secrets loaded from env vars as NAME=ENV_VAR or ENV_VAR"`
+	URL               string   `json:"url,omitempty" jsonschema:"Initial URL to navigate to (optional when attach_url is used)"`
+	AttachURL         string   `json:"attach_url,omitempty" jsonschema:"CDP endpoint of an already-running Chrome instance"`
+	TabID             string   `json:"tab_id,omitempty" jsonschema:"Target ID to attach to (requires attach_url)"`
+	TabURLMatch       string   `json:"tab_url_match,omitempty" jsonschema:"URL substring to match an open tab (requires attach_url)"`
+	Width             int      `json:"width,omitempty" jsonschema:"Viewport width in CSS pixels (default 1280)"`
+	Height            int      `json:"height,omitempty" jsonschema:"Viewport height in CSS pixels (default 1024)"`
+	ShowBrowser       bool     `json:"show_browser,omitempty" jsonschema:"Show visible Chrome window instead of headless mode"`
+	IncludeAXT        bool     `json:"include_axt,omitempty" jsonschema:"Include simplified accessibility tree in the initial observation"`
+	IncludeScreenshot *bool    `json:"include_screenshot,omitempty" jsonschema:"Include initial PNG screenshot ImageContent (default true)"`
+	IncludeDebugging  bool     `json:"include_debugging,omitempty" jsonschema:"Expose annotations.debugging WebMCP tools on this handle"`
+	WebMCPToolsMode   string   `json:"webmcp_tools_mode,omitempty" jsonschema:"WebMCP tool payload mode: on_change (default; full schemas on first capture/change, compact names otherwise), full, names, or none"`
+	SecretFiles       []string `json:"secret_files,omitempty" jsonschema:"Session secrets loaded from disk as NAME=/path/to/file (usable as {{secret:NAME}} in browser_act)"`
+	SecretEnvs        []string `json:"secret_envs,omitempty" jsonschema:"Session secrets loaded from env vars as NAME=ENV_VAR or ENV_VAR"`
 }
 
 type browserSnapshot struct {
-	HandleID    string                  `json:"handle_id"`
-	CaptureID   string                  `json:"capture_id"`
-	URL         string                  `json:"url"`
-	Title       string                  `json:"title,omitempty"`
-	Width       int                     `json:"width"`
-	Height      int                     `json:"height"`
-	WebMCPTools []computer.WebMCPTool   `json:"webmcp_tools,omitempty"`
-	AXTree      []computer.SimpleAXNode `json:"ax_tree,omitempty"`
+	HandleID           string                  `json:"handle_id"`
+	CaptureID          string                  `json:"capture_id"`
+	URL                string                  `json:"url"`
+	Title              string                  `json:"title,omitempty"`
+	Width              int                     `json:"width"`
+	Height             int                     `json:"height"`
+	WebMCPRevision     int64                   `json:"webmcp_revision,omitempty"`
+	WebMCPToolsChanged bool                    `json:"webmcp_tools_changed,omitempty"`
+	WebMCPToolNames    []string                `json:"webmcp_tool_names,omitempty"`
+	WebMCPTools        []computer.WebMCPTool   `json:"webmcp_tools,omitempty"`
+	AXTree             []computer.SimpleAXNode `json:"ax_tree,omitempty"`
 }
 
 type browserObserveInput struct {
 	HandleID          string `json:"handle_id" jsonschema:"Open browser handle ID returned by browser_open"`
 	IncludeAXT        bool   `json:"include_axt,omitempty" jsonschema:"Include simplified interactive accessibility tree"`
 	IncludeScreenshot *bool  `json:"include_screenshot,omitempty" jsonschema:"Include PNG screenshot ImageContent (default true)"`
+	WebMCPToolsMode   string `json:"webmcp_tools_mode,omitempty" jsonschema:"WebMCP tool payload mode: on_change (default; compact names when unchanged, full schemas on change), full, names, or none"`
 }
 
 type browserActInput struct {
 	HandleID           string         `json:"handle_id" jsonschema:"Open browser handle ID returned by browser_open"`
-	Action             string         `json:"action" jsonschema:"Action name (click, double_click, right_click, type, scroll, navigate, go_back, press_key, hotkey, drag_and_drop, hover, wait, get_page_layout, webmcp_list_tools, webmcp_execute_tool)"`
-	Args               map[string]any `json:"args,omitempty" jsonschema:"Arguments for the action (coordinates normalized 0-1000 for visual actions; {name, args} for webmcp_execute_tool)"`
+	Action             string         `json:"action" jsonschema:"Action name: click, double_click, right_click, middle_click, hover, type, press_key, hotkey, scroll, drag_and_drop, navigate, go_back, go_forward, wait, get_page_layout, get_computed_style, webmcp_list_tools, webmcp_execute_tool"`
+	Args               map[string]any `json:"args,omitempty" jsonschema:"Action arguments (normalized 0-1000 coords for visual actions): click/double_click/right_click/hover/get_computed_style={x,y}; type={text, x?, y?, clear_before_typing?, press_enter?}; press_key/hotkey={key}; scroll={direction: up|down|left|right, magnitude?} or {delta_x, delta_y}; drag_and_drop={x, y, destination_x, destination_y}; navigate={url}; wait={seconds}; webmcp_execute_tool={name, args}"`
 	ExpectedCaptureID  string         `json:"expected_capture_id,omitempty" jsonschema:"Optional capture_id from last observation; rejects action if the handle state has advanced"`
 	AllowConsequential bool           `json:"allow_consequential,omitempty" jsonschema:"Allow webmcp_execute_tool calls marked consequentialHint=true (default false, fail-closed)"`
 	IncludeAXT         bool           `json:"include_axt,omitempty" jsonschema:"Include post-action accessibility tree"`
 	IncludeScreenshot  *bool          `json:"include_screenshot,omitempty" jsonschema:"Include post-action PNG screenshot ImageContent (default true)"`
+	WebMCPToolsMode    string         `json:"webmcp_tools_mode,omitempty" jsonschema:"WebMCP tool payload mode: on_change (default; compact names when unchanged, full schemas on change), full, names, or none"`
 }
 
 type browserActOutput struct {
@@ -155,6 +199,10 @@ func (s *Server) registerDriverTools() {
 }
 
 func (s *Server) handleBrowserOpen(_ context.Context, _ *mcp.CallToolRequest, in browserOpenInput) (*mcp.CallToolResult, browserSnapshot, error) {
+	toolsMode, err := parseWebMCPToolsMode(in.WebMCPToolsMode)
+	if err != nil {
+		return nil, browserSnapshot{}, err
+	}
 	secrets, err := loadSecretsFromRefs(in.SecretFiles, in.SecretEnvs)
 	if err != nil {
 		return nil, browserSnapshot{}, err
@@ -258,8 +306,13 @@ func (s *Server) handleBrowserOpen(_ context.Context, _ *mcp.CallToolRequest, in
 	s.handles[h.id] = h
 	s.handlesMu.Unlock()
 
+	wantShot := true
+	if in.IncludeScreenshot != nil {
+		wantShot = *in.IncludeScreenshot
+	}
+
 	h.mu.Lock()
-	snap, png, err := h.captureLocked(in.IncludeAXT, true)
+	snap, png, err := h.captureLocked(in.IncludeAXT, wantShot, toolsMode)
 	h.mu.Unlock()
 	if err != nil {
 		s.deleteHandle(h.id)
@@ -275,6 +328,10 @@ func (s *Server) handleBrowserOpen(_ context.Context, _ *mcp.CallToolRequest, in
 }
 
 func (s *Server) handleBrowserObserve(_ context.Context, _ *mcp.CallToolRequest, in browserObserveInput) (*mcp.CallToolResult, browserSnapshot, error) {
+	toolsMode, err := parseWebMCPToolsMode(in.WebMCPToolsMode)
+	if err != nil {
+		return nil, browserSnapshot{}, err
+	}
 	h, err := s.getHandle(in.HandleID)
 	if err != nil {
 		return nil, browserSnapshot{}, err
@@ -291,7 +348,7 @@ func (s *Server) handleBrowserObserve(_ context.Context, _ *mcp.CallToolRequest,
 		return nil, browserSnapshot{}, fmt.Errorf("browser handle %q is closed", in.HandleID)
 	}
 
-	snap, png, err := h.captureLocked(in.IncludeAXT, wantShot)
+	snap, png, err := h.captureLocked(in.IncludeAXT, wantShot, toolsMode)
 	if err != nil {
 		return nil, browserSnapshot{}, err
 	}
@@ -305,6 +362,10 @@ func (s *Server) handleBrowserObserve(_ context.Context, _ *mcp.CallToolRequest,
 func (s *Server) handleBrowserAct(_ context.Context, _ *mcp.CallToolRequest, in browserActInput) (*mcp.CallToolResult, browserActOutput, error) {
 	if strings.TrimSpace(in.Action) == "" {
 		return nil, browserActOutput{}, errors.New("action is required")
+	}
+	toolsMode, err := parseWebMCPToolsMode(in.WebMCPToolsMode)
+	if err != nil {
+		return nil, browserActOutput{}, err
 	}
 	h, err := s.getHandle(in.HandleID)
 	if err != nil {
@@ -337,6 +398,9 @@ func (s *Server) handleBrowserAct(_ context.Context, _ *mcp.CallToolRequest, in 
 
 	execRes, err := computer.Execute(actCtx, fc, h.width, h.height)
 	if err != nil {
+		if errors.Is(err, computer.ErrWebMCPConsequentialDenied) && !in.AllowConsequential {
+			return nil, browserActOutput{}, fmt.Errorf("action %q failed: %w (pass allow_consequential=true after explicit user confirmation)", in.Action, err)
+		}
 		return nil, browserActOutput{}, fmt.Errorf("action %q failed: %w", in.Action, err)
 	}
 	// Redact any configured session secrets from the returned action payload.
@@ -353,7 +417,7 @@ func (s *Server) handleBrowserAct(_ context.Context, _ *mcp.CallToolRequest, in 
 	if in.IncludeScreenshot != nil {
 		wantShot = *in.IncludeScreenshot
 	}
-	snap, png, err := h.captureLocked(in.IncludeAXT, wantShot)
+	snap, png, err := h.captureLocked(in.IncludeAXT, wantShot, toolsMode)
 	if err != nil {
 		return nil, browserActOutput{}, err
 	}
@@ -402,7 +466,7 @@ func (s *Server) deleteHandle(id string) *browserHandle {
 	return h
 }
 
-func (h *browserHandle) captureLocked(includeAXT, includeScreenshot bool) (browserSnapshot, []byte, error) {
+func (h *browserHandle) captureLocked(includeAXT, includeScreenshot bool, toolsMode WebMCPToolsMode) (browserSnapshot, []byte, error) {
 	capID := h.nextCaptureIDLocked()
 	snap := browserSnapshot{
 		HandleID:  h.id,
@@ -421,8 +485,11 @@ func (h *browserHandle) captureLocked(includeAXT, includeScreenshot bool) (brows
 		snap.Title = h.secrets.RedactString(t)
 	}
 
-	if tools, _, err := computer.DiscoverWebMCPTools(opCtx); err == nil {
-		snap.WebMCPTools = computer.FilterWebMCPTools(tools, h.includeDbg)
+	if toolsMode != WebMCPToolsNone {
+		if tools, rev, err := computer.DiscoverWebMCPTools(opCtx); err == nil {
+			filtered := computer.FilterWebMCPTools(tools, h.includeDbg)
+			h.populateWebMCPSnapshotLocked(&snap, filtered, rev, toolsMode)
+		}
 	}
 
 	if includeAXT {
@@ -441,4 +508,54 @@ func (h *browserHandle) captureLocked(includeAXT, includeScreenshot bool) (brows
 	}
 
 	return snap, png, nil
+}
+
+func (h *browserHandle) populateWebMCPSnapshotLocked(snap *browserSnapshot, tools []computer.WebMCPTool, rev int64, mode WebMCPToolsMode) {
+	if len(tools) == 0 {
+		if h.lastWebMCPHasTools {
+			snap.WebMCPToolsChanged = true
+		}
+		h.lastWebMCPHasTools = false
+		h.lastWebMCPDigest = ""
+		return
+	}
+
+	snap.WebMCPRevision = rev
+	digest := webMCPToolsDigest(tools)
+	changed := !h.lastWebMCPHasTools || digest != h.lastWebMCPDigest
+	h.lastWebMCPHasTools = true
+	h.lastWebMCPDigest = digest
+
+	switch mode {
+	case WebMCPToolsFull:
+		snap.WebMCPTools = tools
+		snap.WebMCPToolsChanged = changed
+	case WebMCPToolsNames:
+		snap.WebMCPToolNames = extractWebMCPToolNames(tools)
+		snap.WebMCPToolsChanged = changed
+	case WebMCPToolsOnChange:
+		if changed {
+			snap.WebMCPTools = tools
+			snap.WebMCPToolsChanged = true
+		} else {
+			snap.WebMCPToolNames = extractWebMCPToolNames(tools)
+		}
+	}
+}
+
+func webMCPToolsDigest(tools []computer.WebMCPTool) string {
+	raw, err := json.Marshal(tools)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func extractWebMCPToolNames(tools []computer.WebMCPTool) []string {
+	names := make([]string, 0, len(tools))
+	for _, t := range tools {
+		names = append(names, t.Name)
+	}
+	return names
 }
