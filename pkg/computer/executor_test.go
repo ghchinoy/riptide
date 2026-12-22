@@ -480,3 +480,95 @@ customElements.define("shadow-host", ShadowHost);
 		t.Errorf("shadow input value after type = %q, want %q", got, "shadow-secret-123")
 	}
 }
+
+func TestHandleGetPageLayout_ShadowDOM(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping Chrome Shadow DOM layout test in -short mode")
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, `<!DOCTYPE html>
+<html><body>
+<a id="light-link" href="#top" style="display:inline-block;padding:8px">Light Link</a>
+<outer-shell></outer-shell>
+<script>
+class InnerPanel extends HTMLElement {
+	constructor() {
+		super();
+		const sr = this.attachShadow({ mode: "open" });
+		const btn = document.createElement("button");
+		btn.id = "nested-save";
+		btn.textContent = "Save key";
+		btn.style.cssText = "width:120px;height:40px;";
+		sr.appendChild(btn);
+	}
+}
+class OuterShell extends HTMLElement {
+	constructor() {
+		super();
+		const sr = this.attachShadow({ mode: "open" });
+		const inp = document.createElement("input");
+		inp.id = "shadow-input";
+		inp.placeholder = "AIza...";
+		inp.style.cssText = "width:200px;height:36px;";
+		sr.appendChild(inp);
+		sr.appendChild(document.createElement("inner-panel"));
+	}
+}
+customElements.define("inner-panel", InnerPanel);
+customElements.define("outer-shell", OuterShell);
+</script>
+</body></html>`)
+	}))
+	defer ts.Close()
+
+	opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.WindowSize(1280, 1024), chromedp.NoSandbox)
+	allocCtx, allocCancel := chromedp.NewExecAllocator(t.Context(), opts...)
+	defer allocCancel()
+
+	ctx, cancel := chromedp.NewContext(allocCtx)
+	defer cancel()
+
+	if err := chromedp.Do(ctx,
+		chromedp.EmulateViewport(1280, 1024),
+		chromedp.Navigate(ts.URL),
+		chromedp.WaitReady(chromedp.CSS("outer-shell")),
+	); err != nil {
+		t.Fatalf("navigate shadow layout fixture failed: %v", err)
+	}
+
+	res, err := Execute(ctx, &genai.FunctionCall{
+		Name: "get_page_layout",
+		Args: map[string]any{},
+	}, 1280, 1024)
+	if err != nil {
+		t.Fatalf("get_page_layout failed: %v", err)
+	}
+	elems, ok := res["output"].([]any)
+	if !ok {
+		t.Fatalf("expected []any output, got %T: %v", res["output"], res["output"])
+	}
+
+	found := map[string]bool{}
+	for _, raw := range elems {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := m["id"].(string); id != "" {
+			found[id] = true
+			if id == "nested-save" || id == "shadow-input" {
+				if inShadow, _ := m["in_shadow_dom"].(bool); !inShadow {
+					t.Errorf("element %q missing in_shadow_dom=true: %+v", id, m)
+				}
+			}
+		}
+	}
+
+	for _, wantID := range []string{"light-link", "shadow-input", "nested-save"} {
+		if !found[wantID] {
+			t.Errorf("get_page_layout missed element %q; found=%v (total=%d)", wantID, found, len(elems))
+		}
+	}
+}

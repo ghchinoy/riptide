@@ -762,31 +762,53 @@ func handleGetPageLayout(ctx context.Context, args map[string]any, width, height
 	log.Printf("Scanning page for interactive elements...")
 	elements, err := chromedp.Run(ctx, chromedp.Evaluate[[]any](`
 		(function() {
+			const selector = 'button, input, textarea, select, a, [role="button"], [role="checkbox"], [role="slider"], [role="tab"], [tabindex]';
 			const results = [];
-			const interactive = document.querySelectorAll('button, input, textarea, a, [role="button"], [role="checkbox"], [role="slider"], [tabindex]');
-			interactive.forEach(el => {
-				const rect = el.getBoundingClientRect();
-				if (rect.width === 0 || rect.height === 0) return;
-				results.push({
-					tagName: el.tagName,
-					id: el.id,
-					className: el.className,
-					innerText: el.innerText || el.ariaLabel || el.placeholder || el.value || "unlabeled",
-					role: el.getAttribute('role'),
-					type: el.getAttribute('type'),
-					rect: {
-						x: Math.round(rect.left),
-						y: Math.round(rect.top),
-						width: Math.round(rect.width),
-						height: Math.round(rect.height)
-					},
-					// Normalized for Gemini (0-1000)
-					center_normalized: [
-						Math.round((rect.left + rect.width / 2) / window.innerWidth * 1000),
-						Math.round((rect.top + rect.height / 2) / window.innerHeight * 1000)
-					]
-				});
-			});
+			const seen = new Set();
+
+			function collect(root, inShadow) {
+				if (!root || !root.querySelectorAll) return;
+				const nodes = root.querySelectorAll('*');
+				for (let i = 0; i < nodes.length; i++) {
+					const el = nodes[i];
+					if (el.matches && el.matches(selector) && !seen.has(el)) {
+						seen.add(el);
+						const rect = el.getBoundingClientRect();
+						if (rect.width > 0 && rect.height > 0) {
+							const cls = typeof el.className === 'string' ? el.className : (el.getAttribute('class') || '');
+							const label = (el.innerText || '').trim() || el.ariaLabel || el.getAttribute('aria-label') || el.placeholder || el.value || "unlabeled";
+							const entry = {
+								tagName: el.tagName,
+								id: el.id,
+								className: cls,
+								innerText: label,
+								role: el.getAttribute('role'),
+								type: el.getAttribute('type'),
+								rect: {
+									x: Math.round(rect.left),
+									y: Math.round(rect.top),
+									width: Math.round(rect.width),
+									height: Math.round(rect.height)
+								},
+								// Normalized for Gemini (0-1000)
+								center_normalized: [
+									Math.round((rect.left + rect.width / 2) / window.innerWidth * 1000),
+									Math.round((rect.top + rect.height / 2) / window.innerHeight * 1000)
+								]
+							};
+							if (inShadow) {
+								entry.in_shadow_dom = true;
+							}
+							results.push(entry);
+						}
+					}
+					if (el.shadowRoot) {
+						collect(el.shadowRoot, true);
+					}
+				}
+			}
+
+			collect(document, false);
 			return results;
 		})()
 	`))
