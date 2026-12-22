@@ -3,10 +3,21 @@
 This project uses **bd** (beads) for issue tracking. Run `bd onboard` to get started, `bd prime` for full workflow context.
 
 ## Project Structure
-*   **Root:** `main.go` for entry point CLI logic.
+*   **Root:** `main.go` for entry point CLI logic (`cmd/` for Cobra subcommands including `cmd/mcp.go`).
 *   **Packages:** `pkg/` for reusable logic.
-    *   `pkg/computer`: Core agent logic (`Run`) and tool execution (`Execute`).
+    *   `pkg/computer`: Core agent logic (`Run`), tool execution (`Execute`), WebMCP discovery/execution, and desktop drivers.
+    *   `pkg/mcpserver`: Built-in `stdio` MCP server (`riptide mcp`) exposing Mode A orchestration tools (`server.go`) and Mode B stateful Chrome/WebMCP driver tools (`driver.go`).
 *   **Testing:** `cmd/testserver` for a local HTML server to validate browser interactions without external dependencies.
+
+## MCP Server (`riptide mcp`)
+*   **Setup Guide & Recipes:** See [docs/mcp.md](docs/mcp.md) for full client configs, Mode A/B tool reference, `browser_act` action argument schemas, and CLI → MCP recipes.
+*   **Build & Register for `agy` CLI:**
+    *   `agy` stores global MCP servers in `~/.gemini/config/mcp_config.json` (run `agy mcp add` / `agy mcp list` unsandboxed).
+    *   From a source checkout (no `$PATH` install required): `make build-agent` then `agy mcp add --env GOOGLE_CLOUD_PROJECT=<proj> --env GOOGLE_CLOUD_LOCATION=global riptide "$PWD/bin/riptide" mcp` (or `make mcp-install-agy`).
+*   **Stdio Smoke Check:**
+    ```bash
+    (printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke","version":"1.0"}}}\n{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n'; sleep 0.5) | ./bin/riptide mcp
+    ```
 
 ## Go Conventions
 *   **GenAI SDK:** Use `google.golang.org/genai`.

@@ -114,8 +114,10 @@ riptide viewer --sessions-dir ./sessions
 Expose Riptide as a local `stdio` Model Context Protocol (MCP) server for Antigravity, `agy` CLI, Claude Code, Gemini CLI, Cursor, or Codex — supporting both high-level orchestration (`riptide_run`, `riptide_webmcp_*`, `riptide_sessions_*`) and low-level stateful browser/WebMCP control (`browser_open`, `browser_observe`, `browser_act`, `browser_close`):
 
 ```bash
-# Register with Antigravity CLI (agy)
+# Register with Antigravity CLI (agy) — from PATH or directly from a source build
 agy mcp add riptide "$(command -v riptide)" mcp
+# Or from a source checkout (builds bin/riptide and registers ~/.gemini/config/mcp_config.json):
+make mcp-install-agy
 
 # Or register with Claude Code / Gemini CLI
 claude mcp add --transport stdio --scope user riptide -- "$(command -v riptide)" mcp

@@ -1,6 +1,6 @@
 # Riptide Makefile
 
-.PHONY: all build build-agent build-viewer frontend-build test test-all suite clean help serve release release-dry-run
+.PHONY: all build build-agent build-viewer frontend-build install mcp-install-agy test test-all suite clean help serve release release-dry-run
 
 BIN_DIR := bin
 
@@ -18,6 +18,8 @@ help:
 	@echo "  build-agent       Build the riptide CLI binary (bin/riptide)"
 	@echo "  build-viewer      Build the session-viewer binary (bin/session-viewer)"
 	@echo "  frontend-build    Build the Lit frontend"
+	@echo "  install           Install bin/riptide into GOBIN/GOPATH bin (or ~/.local/bin)"
+	@echo "  mcp-install-agy   Build bin/riptide and register it as a global agy MCP server"
 	@echo "  test              Run Go tests"
 	@echo "  suite             Run the kfz5 Gemini model validation & benchmark suite"
 	@echo "  clean             Clean build artifacts"
@@ -37,6 +39,18 @@ build-agent: | $(BIN_DIR)
 
 build-viewer: frontend-build | $(BIN_DIR)
 	go build -o $(BIN_DIR)/session-viewer cmd/session-viewer/main.go
+
+install: build-agent
+	@DEST="$$(go env GOBIN)"; \
+	if [ -z "$$DEST" ]; then DEST="$$(go env GOPATH)/bin"; fi; \
+	if [ -z "$$DEST" ] || [ "$$DEST" = "/bin" ]; then DEST="$$HOME/.local/bin"; fi; \
+	mkdir -p "$$DEST" && cp "$(BIN_DIR)/riptide" "$$DEST/riptide" && echo "Installed $$DEST/riptide"
+
+mcp-install-agy: build-agent
+	@ENV_FLAGS=""; \
+	if [ -n "$$GOOGLE_CLOUD_PROJECT" ]; then ENV_FLAGS="$$ENV_FLAGS --env GOOGLE_CLOUD_PROJECT=$$GOOGLE_CLOUD_PROJECT"; fi; \
+	if [ -n "$$GOOGLE_CLOUD_LOCATION" ]; then ENV_FLAGS="$$ENV_FLAGS --env GOOGLE_CLOUD_LOCATION=$$GOOGLE_CLOUD_LOCATION"; fi; \
+	agy mcp add $$ENV_FLAGS riptide "$(CURDIR)/$(BIN_DIR)/riptide" mcp
 
 $(BIN_DIR):
 	mkdir -p $(BIN_DIR)
