@@ -48,13 +48,14 @@ const (
 
 // MCPDriverConfig configures an MCPDriver client connection.
 type MCPDriverConfig struct {
-	Kind        DriverKind
-	Profile     MCPDriverProfile
-	Command     string        // Optional explicit command string (e.g. "/path/to/riptide-macos-driver mcp").
-	TargetApp   string        // Optional desktop app name or bundle ID (e.g. "Calculator", "com.ghchinoy.elvish").
-	Environment genai.Environment // Defaults to genai.EnvironmentDesktop.
-	Secrets     *SecretStore
-	Transport   mcp.Transport // Optional custom transport (e.g. InMemoryTransport for unit tests).
+	Kind          DriverKind
+	Profile       MCPDriverProfile
+	Command       string            // Optional explicit command string (e.g. "/path/to/riptide-macos-driver mcp").
+	TargetApp     string            // Optional desktop app name or bundle ID (e.g. "Calculator", "com.ghchinoy.elvish").
+	Environment   genai.Environment // Defaults to genai.EnvironmentDesktop.
+	Secrets       *SecretStore
+	Transport     mcp.Transport // Optional custom transport (e.g. InMemoryTransport for unit tests).
+	SkipPreflight bool          // Skip permissions_status pre-flight check (for read-only observation tests).
 }
 
 // MCPDriver implements Driver by delegating Observe and Act calls to an
@@ -137,6 +138,15 @@ func NewMCPDriver(ctx context.Context, cfg MCPDriverConfig) (*MCPDriver, error) 
 	if cfg.Kind == DriverMCP && cfg.Profile == "" {
 		if avail["get_window_state"] && !avail["observe_window"] {
 			profile = ProfileCUADriver
+		}
+	}
+
+	// Fail-fast TCC pre-flight gate before Turn 1 so missing macOS permissions
+	// never waste Vertex AI tokens or fail mid-session.
+	if !cfg.SkipPreflight && profile == ProfileRiptideMacOS && avail["permissions_status"] {
+		if preflightErr := verifyMacOSPermissions(connCtx, session); preflightErr != nil {
+			_ = session.Close()
+			return nil, preflightErr
 		}
 	}
 
@@ -398,6 +408,59 @@ func (d *MCPDriver) Close() error {
 		return d.session.Close()
 	}
 	return nil
+}
+
+func verifyMacOSPermissions(ctx context.Context, session *mcp.ClientSession) error {
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "permissions_status",
+		Arguments: map[string]any{"prompt": false},
+	})
+	if err != nil {
+		return fmt.Errorf("macOS driver pre-flight permissions_status failed: %w", err)
+	}
+	if res.IsError {
+		return fmt.Errorf("macOS driver pre-flight error: %s", extractMCPText(res))
+	}
+
+	var report struct {
+		Accessibility   bool `json:"accessibility"`
+		PostEvent       bool `json:"post_event"`
+		ScreenRecording bool `json:"screen_recording"`
+		Ready           bool `json:"ready"`
+		ResponsibleApp  *struct {
+			Name       string `json:"name"`
+			BundlePath string `json:"bundle_path"`
+		} `json:"responsible_app"`
+		Guidance []string `json:"guidance"`
+	}
+	raw := extractMCPText(res)
+	if err := json.Unmarshal([]byte(raw), &report); err != nil {
+		return nil
+	}
+	if report.Ready {
+		return nil
+	}
+
+	var missing []string
+	if !report.Accessibility {
+		missing = append(missing, "Accessibility")
+	}
+	if !report.PostEvent {
+		missing = append(missing, "Post Event")
+	}
+	if !report.ScreenRecording {
+		missing = append(missing, "Screen Recording")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "macOS driver pre-flight failed — missing TCC grant(s): %s.", strings.Join(missing, ", "))
+	if report.ResponsibleApp != nil && report.ResponsibleApp.BundlePath != "" {
+		fmt.Fprintf(&b, " Responsible app: %s (%s).", report.ResponsibleApp.Name, report.ResponsibleApp.BundlePath)
+	}
+	if len(report.Guidance) > 0 {
+		fmt.Fprintf(&b, " %s", strings.Join(report.Guidance, " "))
+	}
+	b.WriteString(" Run `riptide-macos-driver setup` (or `riptide-macos-driver doctor`) to configure and verify permissions before retrying.")
+	return errors.New(b.String())
 }
 
 func extractMCPText(res *mcp.CallToolResult) string {

@@ -292,8 +292,9 @@ func TestMCPDriver_SwiftCompanionInterop(t *testing.T) {
 
 	ctx := context.Background()
 	drv, err := NewMCPDriver(ctx, MCPDriverConfig{
-		Kind:    DriverMacOS,
-		Command: bin + " mcp",
+		Kind:          DriverMacOS,
+		Command:       bin + " mcp",
+		SkipPreflight: true, // Screen Recording alone suffices for read-only Observe interop test.
 	})
 	if err != nil {
 		t.Fatalf("NewMCPDriver(swift companion) failed: %v", err)
@@ -312,4 +313,41 @@ func TestMCPDriver_SwiftCompanionInterop(t *testing.T) {
 	}
 	t.Logf("Captured live macOS window %q (%dx%d, %d PNG bytes, capture_id=%s)",
 		obs.Location, obs.Width, obs.Height, len(obs.Screenshot), obs.CaptureID)
+}
+
+func TestMCPDriver_PreflightFailsFastOnMissingTCC(t *testing.T) {
+	mockSrv := mcp.NewServer(&mcp.Implementation{Name: "mock-macos-missing-tcc", Version: "0.1.0"}, nil)
+	mcp.AddTool(mockSrv, &mcp.Tool{Name: "permissions_status", Description: "Mock permissions"},
+		func(_ context.Context, _ *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, map[string]any, error) {
+			return nil, map[string]any{
+				"accessibility":    true,
+				"post_event":       false,
+				"screen_recording": true,
+				"ready":            false,
+				"responsible_app": map[string]any{
+					"name":        "Rex",
+					"bundle_path": "/Applications/Rex.app",
+				},
+				"guidance": []string{"Quit and reopen Rex to refresh Post Event trust."},
+			}, nil
+		})
+
+	ct, st := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- mockSrv.Run(ctx, st) }()
+	t.Cleanup(func() { <-srvDone })
+
+	_, err := NewMCPDriver(ctx, MCPDriverConfig{
+		Kind:      DriverMacOS,
+		Transport: ct,
+	})
+	if err == nil {
+		t.Fatal("NewMCPDriver with missing Post Event grant = nil, want fail-fast pre-flight error")
+	}
+	for _, want := range []string{"Post Event", "/Applications/Rex.app", "riptide-macos-driver setup"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("pre-flight error %q missing expected substring %q", err.Error(), want)
+		}
+	}
 }
