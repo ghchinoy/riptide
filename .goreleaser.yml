@@ -105,9 +105,9 @@ homebrew_casks:
     license: "Apache-2.0"
     hooks:
       post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/riptide"]
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/riptide"]
           end
     commit_author:
       name: goreleaserbot
