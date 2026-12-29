@@ -1,8 +1,8 @@
 # ADR: Riptide MCP Exposure & Pluggable Desktop Driver Architecture
 
-- **Status:** Accepted (Spike Implemented for Mode A + Mode B MCP Server)
-- **Date:** 2026-12-21
-- **Beads Epic:** `riptide-97u` (`riptide-97u.1`, `riptide-97u.2`)
+- **Status:** Accepted & Implemented (Mode A + Mode B MCP Server, `Driver` Interface + `MCPDriver`, Swift macOS Companion)
+- **Date:** 2026-12-21 (updated 2026-12-29)
+- **Beads Epics:** `riptide-97u` (core MCP & Driver architecture), `riptide-pk3` (native macOS companion `riptide-macos-driver`), `riptide-9w9` (`mcpkit` productionization)
 - **SDKs:** `github.com/modelcontextprotocol/go-sdk` (`v1.9.1`), `google.golang.org/genai` (`v1.85.0`)
 
 ---
@@ -12,7 +12,7 @@
 Riptide v0.3.0 is a standalone Go CLI harness (`riptide run`, `riptide test`, `riptide webmcp`, `riptide viewer`) focused on headless Chrome and Chrome 159+ WebMCP (`document.modelContext`). Two high-value capabilities are missing:
 
 1. **MCP Server Exposure (`riptide-97u.1`):** Host agent environments such as Google Antigravity (`agy`), Claude Code, Cursor, and Gemini CLI orchestrate local tools over the Model Context Protocol (MCP). Without a native `riptide mcp` server, host agents must shell out to CLI commands and parse stdout instead of receiving typed JSON schemas, structured verdicts, and multimodal `ImageContent` screenshots.
-2. **Desktop Application Automation (`riptide-97u.2`):** `google.golang.org/genai` (`v1.85.0`) already exposes `genai.EnvironmentDesktop` (`ENVIRONMENT_DESKTOP`), and [docs/desktop_testing_plan.md](desktop_testing_plan.md) outlined macOS `AXUIElement` + `CGEvent` automation. Meanwhile, external tools such as [`cua-driver`](https://github.com/trycua/cua) demonstrate that an OS driver speaking MCP over `stdio` can provide background ("no-foreground") desktop control across macOS, Windows, and Linux without pulling CGo or Rust into a Go CLI binary.
+2. **Desktop Application Automation (`riptide-97u.2`, `riptide-97u.3`):** `google.golang.org/genai` (`v1.85.0`) exposes `genai.EnvironmentDesktop` (`ENVIRONMENT_DESKTOP`), enabling native coordinate-based desktop grounding alongside browser automation. Earlier prototyping explored CGo/RobotGo bindings inside Riptide, but external tools such as [`cua-driver`](https://github.com/trycua/cua) demonstrate that an OS driver speaking MCP over `stdio` provides clean desktop control without pulling CGo or Rust into a pure-Go CLI binary.
 
 ---
 
@@ -103,7 +103,29 @@ type Driver interface {
 3. **Modern Apple Frameworks Without Bridge Code:** Swift calls `ScreenCaptureKit` (macOS 12.3+, replacing deprecated `CGWindowListCreateImage`), `AXUIElementCopyAttributeValue` (for SwiftUI / AppKit / Flutter AX trees), `NSWorkspace.shared.frontmostApplication` (focus-loss safety guard), and `CGEvent` natively.
 4. **Shared Wire Contract with `cua-driver`:** By speaking MCP over `stdio` (exposing `list_windows`, `observe_window`, `act_window`, `permissions_status`), the Swift companion app interoperates with Riptide's `MCPDriver` **and** can be plugged directly into Antigravity (`agy mcp add riptide-macos ...`) independently. Meanwhile, `cua-driver` plugs into the same `MCPDriver` (via a thin tool-name adapter) whenever cross-platform or background no-foreground input is needed.
 
-### Recommended Implementation Sequence
-1. **Phase 1 (Shipped in this spike — `riptide-97u.1`):** `pkg/mcpserver` + `riptide mcp` (Mode A + Mode B) with `github.com/modelcontextprotocol/go-sdk/mcp` and full in-memory + real Chrome tests.
-2. **Phase 2 (`riptide-97u.2` follow-up):** Extract `pkg/computer.Driver` from `computer.go`/`executor.go` with `ChromedpDriver` as the default, wire `--driver chrome|cua|macos`, and add `MCPDriver` client adapter.
-3. **Phase 3 (Companion Repo/Subdir):** Build `riptide-macos-driver` Swift companion app (`ScreenCaptureKit` + `AXUIElement` + `CGEvent` over MCP `stdio`) and validate against `Elvish` (SwiftUI) and `Watcher` (Flutter) alongside `cua-driver` benchmarks.
+### Implementation Status
+1. **Phase 1 (Shipped — `riptide-97u.1`, `97u.4`, `97u.6`, `97u.8`, `97u.10`, `97u.11`):** `pkg/mcpserver` + `riptide mcp` (Mode A + Mode B) with compact `webmcp_tools_mode` snapshots, Shadow DOM piercing in `get_page_layout`, compiled-binary `stdio` E2E tests, and client setup docs ([docs/mcp.md](mcp.md)). Ongoing productionization (`mcpkit` telemetry, SEP-2640 skills, HTTP mode) is tracked in `riptide-9w9`.
+2. **Phase 2 (Shipped — `riptide-97u.2`):** Extracted `pkg/computer.Driver` + `ChromedpDriver` (`pkg/computer/driver.go`), implemented `MCPDriver` (`pkg/computer/driver_mcp.go`) with auto-detected `ProfileRiptideMacOS` / `ProfileCUADriver`, 0–1000 denormalization, and `SecretStore` redaction, and wired `genai.EnvironmentDesktop` + `--driver` / `--driver-cmd` / `--target-app` into `computer.Run` and `cmd/run.go`.
+3. **Phase 3 (Shipped — `riptide-97u.3`, `97u.12`; ongoing in `riptide-pk3`):** Built the zero-dependency Swift 6 companion app ([`ghchinoy/riptide-macos-driver`](https://github.com/ghchinoy/riptide-macos-driver)) using `ScreenCaptureKit` (`SCScreenshotManager`), `AXUIElement`, `CGEvent` + `AXPress` fallback, `doctor`/`setup` TCC diagnostics, and Riptide's fail-fast `permissions_status` pre-flight gate. Multi-app E2E validation, CI/Homebrew distribution, and AX-first/video enhancements are tracked in `riptide-pk3`.
+
+---
+
+## 4. `ENVIRONMENT_DESKTOP` Toolset & macOS Target App Notes
+
+When running with `--driver macos` or `--driver cua`, Riptide configures Gemini Computer Use with `genai.EnvironmentDesktop` and translates normalized `0–1000` window coordinates to physical window points (`windowLeft + (normX / 1000.0) * windowWidth`):
+
+| Action | Arguments | Notes |
+| :--- | :--- | :--- |
+| `click`, `double_click`, `triple_click`, `middle_click`, `right_click` | `x`, `y` (0–999) | `riptide-macos-driver` raises the target window (`AXFrontmost`/`AXRaise`) and falls back to native `AXPress` if `CGPreflightPostEventAccess()` is missing. |
+| `mouse_down`, `mouse_up`, `move` | `x`, `y` (0–999) | Dispatched as `CGEvent` pointer events in global screen coordinates. |
+| `drag_and_drop` | `start_x`, `start_y`, `end_x`, `end_y` | Translates start/end points relative to the pinned `capture_id` window bounds. |
+| `type` | `text`, `press_enter` | Supports `{{secret:NAME}}` substitution via `SecretStore` with log redaction. |
+| `press_key`, `key_down`, `key_up`, `hotkey` | `key` or `keys` | Mapped to macOS virtual keycodes & modifier flags (`cmd`, `shift`, `alt`, `ctrl`). |
+| `scroll` | `x`, `y`, `direction`, `magnitude` | Dispatched at the target window coordinate. |
+| `wait`, `take_screenshot` | `seconds` (optional) | Triggers wait or fresh `observe_window` snapshot. |
+
+### macOS Validation Targets & Toolkit Quirks
+- **AppKit / System Apps (e.g., `Calculator`):** Standard Cocoa controls expose reliable `AXButton`/`AXStaticText` nodes; useful as the baseline smoke target for `doctor` + `riptide run --driver macos --target-app Calculator`.
+- **SwiftUI Apps (e.g., `Elvish`):** Standard SwiftUI controls (`Button`, `TextField`, `List`) bridge automatically to `AXUIElement`, while custom canvas/drawn views need explicit `.accessibilityIdentifier(...)` / `.accessibilityLabel(...)` annotations for reliable AX grounding. Target by bundle identifier (e.g., `--target-app com.ghchinoy.elvish`).
+- **Flutter macOS Apps (e.g., `Watcher`):** Flutter renders via Skia/Impeller and constructs its macOS accessibility tree lazily via its semantics bridge when an assistive client queries `AXUIElement`. Apps with companion background daemons (e.g., `watcher-daemon`) require starting the daemon alongside the UI process and capturing its logs for unified session diagnostics.
+- **macOS TCC Requirements:** Three separate TCC grants apply — **Accessibility** (`AXIsProcessTrusted`), **Post Event** (`CGPreflightPostEventAccess`), and **Screen Recording** (`CGPreflightScreenCaptureAccess`). Always run `riptide-macos-driver doctor` (or `setup`) before unattended runs; Riptide's `MCPDriver` also runs a fail-fast `permissions_status` pre-flight check before Turn 1 so missing TCC never wastes model tokens.
