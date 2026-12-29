@@ -182,25 +182,25 @@ func (s *Server) registerDriverTools() {
 		Name:        "browser_open",
 		Description: "Open a stateful Chrome browser session (managed headless or attached via CDP) and return handle_id, capture_id, WebMCP tools, and an initial PNG screenshot.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(false)},
-	}, s.handleBrowserOpen)
+	}, scopeGate(s.cfg.RequireAuthScopes, ScopeExec, s.handleBrowserOpen))
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "browser_observe",
 		Description: "Capture a synchronized observation (capture_id, URL, title, WebMCP tools, optional AXTree, and PNG screenshot) for an open browser handle.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-	}, s.handleBrowserObserve)
+	}, scopeGate(s.cfg.RequireAuthScopes, ScopeRead, s.handleBrowserObserve))
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "browser_act",
 		Description: "Execute a single computer-use or WebMCP action against an open browser handle (with optional expected_capture_id staleness check, Shadow DOM typing, secret substitution, and fail-closed consequentialHint guard) and return the updated observation + PNG screenshot.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(true)},
-	}, s.handleBrowserAct)
+	}, scopeGate(s.cfg.RequireAuthScopes, ScopeExec, s.handleBrowserAct))
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "browser_close",
 		Description: "Close a managed browser handle or detach cleanly from an attached Chrome tab.",
 		Annotations: &mcp.ToolAnnotations{IdempotentHint: true},
-	}, s.handleBrowserClose)
+	}, scopeGate(s.cfg.RequireAuthScopes, ScopeExec, s.handleBrowserClose))
 }
 
 func (s *Server) handleBrowserOpen(_ context.Context, _ *mcp.CallToolRequest, in browserOpenInput) (*mcp.CallToolResult, browserSnapshot, error) {

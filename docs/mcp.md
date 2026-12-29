@@ -290,3 +290,36 @@ Equivalent `riptide_run` MCP tool call:
    ```
 
 See [docs/mcp_and_driver_adr.md](mcp_and_driver_adr.md) for the full MCP & Pluggable Desktop Driver architecture (including `--driver cua` and `--driver macos`).
+
+---
+
+## Remote HTTP Transport, Embedded Skills & OAuth Scopes (`mcpkit`)
+
+Riptide's MCP server builds on [`github.com/ghchinoy/mcpkit`](https://github.com/ghchinoy/mcpkit) for production telemetry, SEP-2640 Agent Skills, dual-transport HTTP serving, and OAuth scope gating:
+
+### 1. Embedded SEP-2640 Agent Skills (`skills/list`, `skills/get`, `skill://`)
+Four canonical skills are embedded into the `riptide` binary via `//go:embed` and advertised under the `io.modelcontextprotocol/skills` extension (`directoryRead: true`) across both `stdio` and `http` transports:
+* `skill://riptide-webmcp/SKILL.md`
+* `skill://riptide-gherkin-bdd/SKILL.md`
+* `skill://riptide-browser-driver/SKILL.md`
+* `skill://riptide-desktop-automation/SKILL.md`
+
+### 2. Dual-Transport HTTP MCP Mode (`--transport http`)
+Start Riptide as a dual-transport HTTP MCP server mounting Streamable HTTP (`/mcp`), legacy SSE fallback (`/sse`), and `/healthz` with `WriteTimeout: 0`, `netsec.MaxBodyBytes`, `netsec.IPRateLimiter`, and `http.CrossOriginProtection`:
+
+```bash
+# Loopback Mode A (stateless-safe default for HTTP)
+riptide mcp --transport http --listen 127.0.0.1:8084
+
+# Single-replica HTTP with Mode B browser handles bounded by cap + idle TTL
+riptide mcp --transport http --listen :8084 --mode full \
+  --trusted-proxy-hops 1 \
+  --max-browser-handles 8 \
+  --browser-idle-ttl 15m
+```
+
+### 3. Optional OAuth Scope Gating (`--require-scopes`)
+When deploying behind an OAuth 2.1 bearer token verifier (`HTTPConfig.TokenVerifier` via `go-sdk/auth.RequireBearerToken`) or `--require-scopes`:
+* **`riptide:read`** — authorizes read-only tools (`riptide_sessions_list`, `riptide_session_get`, `riptide_webmcp_list`, `browser_observe`).
+* **`riptide:exec`** — authorizes execution/mutating tools (`riptide_run`, `riptide_webmcp_call`, `browser_open`, `browser_act`, `browser_close`).
+* Local `stdio` sessions bypass OAuth scope checks automatically.

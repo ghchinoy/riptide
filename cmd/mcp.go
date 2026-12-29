@@ -110,6 +110,8 @@ Modes (--mode):
 			ua += " (Riptide; +https://github.com/ghchinoy/riptide)"
 		}
 
+		requireScopes, _ := cmd.Flags().GetBool("require-scopes")
+
 		srv, err := mcpserver.New(mcpserver.Config{
 			Version:              Version,
 			Mode:                 mode,
@@ -122,6 +124,7 @@ Modes (--mode):
 			DefaultTransport:     transportKind,
 			MaxBrowserHandles:    maxHandles,
 			BrowserHandleIdleTTL: idleTTL,
+			RequireAuthScopes:    requireScopes,
 		})
 		if err != nil {
 			return fmt.Errorf("initialize MCP server: %w", err)
@@ -160,5 +163,6 @@ func init() {
 	mcpCmd.Flags().Int("trusted-proxy-hops", 0, "Trusted X-Forwarded-For hop count in HTTP mode (falls back to TRUSTED_PROXY_HOPS env)")
 	mcpCmd.Flags().Int("max-browser-handles", 0, "Maximum concurrent Mode B browser handles (0 = unlimited in stdio; defaults to 8 in http mode)")
 	mcpCmd.Flags().Duration("browser-idle-ttl", 0, "Idle TTL before evicting unused Mode B handles (0 = disabled in stdio; defaults to 15m in http mode)")
+	mcpCmd.Flags().Bool("require-scopes", false, "Enforce OAuth scopes (riptide:read / riptide:exec) on non-stdio transports via mcpkit/authutil.RequireScope")
 	rootCmd.AddCommand(mcpCmd)
 }

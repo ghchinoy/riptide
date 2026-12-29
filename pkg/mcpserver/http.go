@@ -25,6 +25,7 @@ import (
 
 	"github.com/ghchinoy/mcpkit/netsec"
 	"github.com/ghchinoy/mcpkit/transport"
+	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -65,6 +66,16 @@ type HTTPConfig struct {
 
 	// DisableRateLimit turns off per-IP rate limiting when true.
 	DisableRateLimit bool
+
+	// TokenVerifier optionally protects /mcp and /sse with OAuth Bearer token
+	// verification via go-sdk/auth.RequireBearerToken. When set alongside
+	// Config.RequireAuthScopes=true, verified TokenInfo.Scopes govern
+	// riptide:read and riptide:exec tool access.
+	TokenVerifier sdkauth.TokenVerifier
+
+	// ResourceMetadataURL optionally populates RFC 9728 resource_metadata in
+	// WWW-Authenticate challenges when TokenVerifier rejects a request.
+	ResourceMetadataURL string
 }
 
 // HTTPHandler returns an http.Handler mounting Riptide's MCP server on /mcp
@@ -97,6 +108,11 @@ func (s *Server) HTTPHandler(hcfg HTTPConfig) http.Handler {
 	)
 
 	var secured http.Handler = netsec.MaxBodyBytes(maxBody)(mcpMux)
+	if hcfg.TokenVerifier != nil {
+		secured = sdkauth.RequireBearerToken(hcfg.TokenVerifier, &sdkauth.RequireBearerTokenOptions{
+			ResourceMetadataURL: hcfg.ResourceMetadataURL,
+		})(secured)
+	}
 	if !hcfg.DisableRateLimit {
 		limiter := hcfg.RateLimiter
 		if limiter == nil {

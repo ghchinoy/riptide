@@ -102,6 +102,9 @@ type Config struct {
 	MaxBrowserHandles int
 	// BrowserHandleIdleTTL evicts idle Mode B handles after this duration (0 = disabled).
 	BrowserHandleIdleTTL time.Duration
+	// RequireAuthScopes enforces per-tool OAuth scopes (riptide:read / riptide:exec)
+	// via mcpkit/authutil.RequireScope on non-stdio transports (local stdio bypasses).
+	RequireAuthScopes bool
 }
 
 // Server wraps an mcp.Server alongside stateful Mode B browser handles.
@@ -323,31 +326,31 @@ func (s *Server) registerOrchestratorTools() {
 		Name:        "riptide_sessions_list",
 		Description: "List recorded Riptide browser agent sessions with status, model, turn count, WebMCP event count, alerts, and replay media flags.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-	}, s.handleSessionsList)
+	}, scopeGate(s.cfg.RequireAuthScopes, ScopeRead, s.handleSessionsList))
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "riptide_session_get",
 		Description: "Retrieve detailed telemetry, turns, WebMCP events, alerts, and 3-layer verification.json verdicts for a recorded Riptide session.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-	}, s.handleSessionGet)
+	}, scopeGate(s.cfg.RequireAuthScopes, ScopeRead, s.handleSessionGet))
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "riptide_webmcp_list",
 		Description: "Inspect WebMCP diagnostics (document.modelContext, Permissions-Policy, Origin Trials) and list registered page tools on a URL or attached Chrome tab. Works without Vertex AI credentials.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-	}, s.handleWebMCPList)
+	}, scopeGate(s.cfg.RequireAuthScopes, ScopeRead, s.handleWebMCPList))
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "riptide_webmcp_call",
 		Description: "Invoke a named WebMCP page tool on a URL or attached Chrome tab and optionally return a post-action PNG screenshot. Enforces fail-closed consequentialHint safety unless allow_consequential=true.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(true)},
-	}, s.handleWebMCPCall)
+	}, scopeGate(s.cfg.RequireAuthScopes, ScopeExec, s.handleWebMCPCall))
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "riptide_run",
 		Description: "Run an autonomous Gemini Computer Use + WebMCP session from a natural-language prompt or Gherkin .feature scenario, with optional secret injection (by file/env ref), CDP video recording, and 3-layer verification.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(true)},
-	}, s.handleRiptideRun)
+	}, scopeGate(s.cfg.RequireAuthScopes, ScopeExec, s.handleRiptideRun))
 }
 
 func (s *Server) handleSessionsList(_ context.Context, _ *mcp.CallToolRequest, in sessionsListInput) (*mcp.CallToolResult, sessionsListOutput, error) {
