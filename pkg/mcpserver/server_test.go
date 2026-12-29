@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/ghchinoy/riptide/internal/testfixtures"
+	"github.com/ghchinoy/riptide/pkg/computer"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -338,6 +339,32 @@ func TestModeB_BrowserDriverLifecycle_Integration(t *testing.T) {
 	if obsSnap.CaptureID != "cap-2" || len(obsSnap.AXTree) == 0 {
 		t.Fatalf("expected cap-2 and non-empty AXTree, got capture=%q ax=%d", obsSnap.CaptureID, len(obsSnap.AXTree))
 	}
+	// Default on_change mode must omit full schemas on unchanged turns and emit compact names instead.
+	if len(obsSnap.WebMCPTools) != 0 || len(obsSnap.WebMCPToolNames) < 4 || obsSnap.WebMCPToolsChanged {
+		t.Fatalf("expected compact unchanged WebMCP snapshot on observe, got tools=%d names=%d changed=%v",
+			len(obsSnap.WebMCPTools), len(obsSnap.WebMCPToolNames), obsSnap.WebMCPToolsChanged)
+	}
+
+	// Explicit webmcp_tools_mode=full must return full schemas on demand.
+	fullObsRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "browser_observe",
+		Arguments: map[string]any{
+			"handle_id":          openSnap.HandleID,
+			"include_screenshot": false,
+			"webmcp_tools_mode":  "full",
+		},
+	})
+	if err != nil || fullObsRes.IsError {
+		t.Fatalf("browser_observe(full) failed: err=%v", err)
+	}
+	var fullObsSnap browserSnapshot
+	if err := json.Unmarshal([]byte(extractJSONText(t, fullObsRes)), &fullObsSnap); err != nil {
+		t.Fatalf("Unmarshal(fullObsSnap) failed: %v", err)
+	}
+	if fullObsSnap.CaptureID != "cap-3" || len(fullObsSnap.WebMCPTools) < 4 || extractPNG(fullObsRes) != nil {
+		t.Fatalf("expected cap-3, >=4 full tools, and no PNG; got cap=%q tools=%d png=%d",
+			fullObsSnap.CaptureID, len(fullObsSnap.WebMCPTools), len(extractPNG(fullObsRes)))
+	}
 
 	// 3. Stale expected_capture_id must be rejected cleanly.
 	staleRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
@@ -356,13 +383,34 @@ func TestModeB_BrowserDriverLifecycle_Integration(t *testing.T) {
 		t.Fatalf("expected stale capture_id error, got isError=%v text=%q", staleRes.IsError, extractJSONText(t, staleRes))
 	}
 
+	// 3b. Consequential WebMCP call without allow_consequential must fail closed with an actionable hint.
+	deniedRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "browser_act",
+		Arguments: map[string]any{
+			"handle_id":           openSnap.HandleID,
+			"action":              "webmcp_execute_tool",
+			"expected_capture_id": "cap-3",
+			"args": map[string]any{
+				"name": "clear_board",
+				"args": map[string]any{},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("browser_act(clear_board denied) RPC error: %v", err)
+	}
+	deniedText := extractJSONText(t, deniedRes)
+	if !deniedRes.IsError || !strings.Contains(deniedText, "allow_consequential=true") {
+		t.Fatalf("expected consequential denial with allow_consequential=true hint, got isError=%v text=%q", deniedRes.IsError, deniedText)
+	}
+
 	// 4. Act via webmcp_execute_tool with valid expected_capture_id and secret substitution + redaction.
 	actRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name: "browser_act",
 		Arguments: map[string]any{
 			"handle_id":           openSnap.HandleID,
 			"action":              "webmcp_execute_tool",
-			"expected_capture_id": "cap-2",
+			"expected_capture_id": "cap-3",
 			"args": map[string]any{
 				"name": "add_badge",
 				"args": map[string]any{"label": "Token {{secret:API_KEY}}"},
@@ -384,8 +432,12 @@ func TestModeB_BrowserDriverLifecycle_Integration(t *testing.T) {
 	if err := json.Unmarshal([]byte(actText), &actOut); err != nil {
 		t.Fatalf("Unmarshal(actOut) failed: %v", err)
 	}
-	if actOut.Snapshot.CaptureID != "cap-3" {
-		t.Errorf("post-act capture_id = %q, want cap-3", actOut.Snapshot.CaptureID)
+	if actOut.Snapshot.CaptureID != "cap-4" {
+		t.Errorf("post-act capture_id = %q, want cap-4", actOut.Snapshot.CaptureID)
+	}
+	if len(actOut.Snapshot.WebMCPTools) != 0 || len(actOut.Snapshot.WebMCPToolNames) < 4 {
+		t.Errorf("expected compact webmcp_tool_names on unchanged post-act snapshot, got tools=%d names=%d",
+			len(actOut.Snapshot.WebMCPTools), len(actOut.Snapshot.WebMCPToolNames))
 	}
 	if !bytes.HasPrefix(extractPNG(actRes), []byte("\x89PNG")) {
 		t.Fatal("browser_act did not return post-action PNG ImageContent")
@@ -408,5 +460,86 @@ func TestModeB_BrowserDriverLifecycle_Integration(t *testing.T) {
 	}
 	if !afterClose.IsError {
 		t.Fatal("expected browser_observe on closed handle to return IsError=true")
+	}
+}
+
+func TestParseWebMCPToolsMode(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    WebMCPToolsMode
+		wantErr bool
+	}{
+		{"", WebMCPToolsOnChange, false},
+		{"on_change", WebMCPToolsOnChange, false},
+		{"FULL", WebMCPToolsFull, false},
+		{" names ", WebMCPToolsNames, false},
+		{"none", WebMCPToolsNone, false},
+		{"compact", "", true},
+	}
+	for _, tc := range cases {
+		got, err := parseWebMCPToolsMode(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("parseWebMCPToolsMode(%q) err=%v, wantErr=%v", tc.in, err, tc.wantErr)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("parseWebMCPToolsMode(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestPopulateWebMCPSnapshotLocked(t *testing.T) {
+	toolsV1 := []computer.WebMCPTool{
+		{Name: "describe_board", Description: "Describe board"},
+		{Name: "add_badge", Description: "Add badge"},
+	}
+	toolsV2 := []computer.WebMCPTool{
+		{Name: "describe_board", Description: "Describe board"},
+		{Name: "add_badge", Description: "Add badge"},
+		{Name: "clear_board", Description: "Clear board"},
+	}
+
+	h := &browserHandle{}
+
+	// 1. First capture with on_change emits full schemas and marks changed.
+	var snap1 browserSnapshot
+	h.populateWebMCPSnapshotLocked(&snap1, toolsV1, 0, WebMCPToolsOnChange)
+	if !snap1.WebMCPToolsChanged || len(snap1.WebMCPTools) != 2 || len(snap1.WebMCPToolNames) != 0 {
+		t.Fatalf("snap1 = %+v, want changed=true, 2 full tools, 0 names", snap1)
+	}
+
+	// 2. Unchanged capture with on_change omits full schemas and returns compact names.
+	var snap2 browserSnapshot
+	h.populateWebMCPSnapshotLocked(&snap2, toolsV1, 0, WebMCPToolsOnChange)
+	if snap2.WebMCPToolsChanged || len(snap2.WebMCPTools) != 0 || strings.Join(snap2.WebMCPToolNames, ",") != "describe_board,add_badge" {
+		t.Fatalf("snap2 = %+v, want changed=false, 0 full tools, compact names", snap2)
+	}
+
+	// 3. Tool catalog update re-emits full schemas and marks changed.
+	var snap3 browserSnapshot
+	h.populateWebMCPSnapshotLocked(&snap3, toolsV2, 1, WebMCPToolsOnChange)
+	if !snap3.WebMCPToolsChanged || snap3.WebMCPRevision != 1 || len(snap3.WebMCPTools) != 3 || len(snap3.WebMCPToolNames) != 0 {
+		t.Fatalf("snap3 = %+v, want changed=true, rev=1, 3 full tools", snap3)
+	}
+
+	// 4. Explicit names mode emits only names.
+	var snap4 browserSnapshot
+	h.populateWebMCPSnapshotLocked(&snap4, toolsV2, 1, WebMCPToolsNames)
+	if snap4.WebMCPToolsChanged || len(snap4.WebMCPTools) != 0 || len(snap4.WebMCPToolNames) != 3 {
+		t.Fatalf("snap4 = %+v, want changed=false, 0 full tools, 3 names", snap4)
+	}
+
+	// 5. Explicit full mode emits full schemas even when unchanged.
+	var snap5 browserSnapshot
+	h.populateWebMCPSnapshotLocked(&snap5, toolsV2, 1, WebMCPToolsFull)
+	if snap5.WebMCPToolsChanged || len(snap5.WebMCPTools) != 3 {
+		t.Fatalf("snap5 = %+v, want changed=false, 3 full tools", snap5)
+	}
+
+	// 6. Navigating to a page without WebMCP marks changed=true and clears state.
+	var snap6 browserSnapshot
+	h.populateWebMCPSnapshotLocked(&snap6, nil, 0, WebMCPToolsOnChange)
+	if !snap6.WebMCPToolsChanged || len(snap6.WebMCPTools) != 0 || len(snap6.WebMCPToolNames) != 0 {
+		t.Fatalf("snap6 = %+v, want changed=true and empty tool lists", snap6)
 	}
 }

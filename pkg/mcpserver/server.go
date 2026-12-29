@@ -383,6 +383,9 @@ func (s *Server) handleWebMCPCall(ctx context.Context, _ *mcp.CallToolRequest, i
 		SafetyHandler:      func(string) bool { return false },
 	})
 	if err != nil {
+		if errors.Is(err, computer.ErrWebMCPConsequentialDenied) && !in.AllowConsequential {
+			return nil, webMCPCallOutput{}, fmt.Errorf("%w (pass allow_consequential=true after explicit user confirmation)", err)
+		}
 		return nil, webMCPCallOutput{}, err
 	}
 

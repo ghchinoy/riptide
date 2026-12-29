@@ -24,26 +24,37 @@ All diagnostic logs are redirected to `stderr` so `stdout` stays pure JSON-RPC.
 
 ### 1. Antigravity CLI (`agy`)
 
-Use `agy mcp add` to register Riptide globally (`~/.gemini/antigravity/mcp_config.json`):
+Use `agy mcp add` to register Riptide globally in **`~/.gemini/config/mcp_config.json`**:
 
 ```bash
-# Default (full Mode A + Mode B)
+# If riptide is installed on PATH (Homebrew or `make install`)
 agy mcp add riptide "$(command -v riptide)" mcp
 
+# From a source checkout (no PATH install required; rebuilds via `make build-agent` take effect automatically)
+make build-agent
+agy mcp add riptide "$PWD/bin/riptide" mcp
+
+# Or use the Makefile helper (builds bin/riptide and forwards GOOGLE_CLOUD_PROJECT/LOCATION if set)
+make mcp-install-agy
+
 # Pass flags like --mode or --sessions-dir after `--`
-agy mcp add riptide -- "$(command -v riptide)" mcp --mode driver
+agy mcp add riptide -- "$PWD/bin/riptide" mcp --mode driver
 
 # Include Vertex AI env vars if you plan to call `riptide_run`
 agy mcp add \
   --env GOOGLE_CLOUD_PROJECT=your-gcp-project \
   --env GOOGLE_CLOUD_LOCATION=global \
-  riptide -- "$(command -v riptide)" mcp --sessions-dir "$HOME/riptide-sessions"
+  riptide -- "$PWD/bin/riptide" mcp --sessions-dir "$HOME/riptide-sessions"
 
 # Verify registration
 agy mcp list
 ```
 
-> **Note:** In `agy mcp add`, `--env` flags must appear **before** the server name (`riptide`), and `--` must appear before the executable whenever Riptide arguments start with `-` (such as `--mode` or `--sessions-dir`).
+> **Notes:**
+> - In `agy mcp add`, `--env` flags must appear **before** the server name (`riptide`), and `--` must appear before the executable whenever Riptide arguments start with `-` (such as `--mode` or `--sessions-dir`).
+> - `agy` CLI stores global MCP servers in `~/.gemini/config/mcp_config.json` (while Antigravity App/IDE uses `~/.gemini/antigravity/mcp_config.json`).
+> - For automated coding agents running in sandboxed terminals, `agy mcp add` / `agy mcp list` access `~/.gemini/config/mcp_config.json` outside the workspace and require unsandboxed execution.
+> - `agy` spawns `riptide mcp` with the active workspace as its working directory and inherits exported shell environment variables (such as `GEMINI_API_KEY` for `secret_envs`). If you want sessions stored in one shared location across workspaces, pass an absolute `--sessions-dir`.
 
 ### 2. Antigravity App / IDE (`mcp_config.json`)
 
@@ -183,10 +194,88 @@ GOOGLE_CLOUD_LOCATION = "global"
 
 | Tool | Read-Only | Key Parameters | Returns |
 | :--- | :---: | :--- | :--- |
-| `browser_open` | No | `url`, `attach_url`, `width`, `height`, `show_browser`, `include_axt`, `secret_files`, `secret_envs` | `handle_id`, `capture_id`, `url`, `title`, `webmcp_tools`, optional `ax_tree`, and initial PNG `ImageContent` |
-| `browser_observe` | Yes | `handle_id`, `include_axt`, `include_screenshot` | Fresh `capture_id`, `url`, `title`, `webmcp_tools`, optional `ax_tree`, and PNG `ImageContent` |
-| `browser_act` | No | `handle_id`, `action`, `args`, `expected_capture_id`, `allow_consequential`, `include_axt`, `include_screenshot` | `action_result` + updated snapshot (`capture_id`, `webmcp_tools`) + post-action PNG `ImageContent` |
-| `browser_close` | No | `handle_id` | Closes managed Chrome handle or cleanly detaches from an attached tab |
+| `browser_open` | No | `url`, `attach_url`, `width`, `height`, `show_browser`, `include_axt`, `include_screenshot`, `webmcp_tools_mode` (`on_change`\|`full`\|`names`\|`none`), `secret_files`, `secret_envs` | `handle_id`, `capture_id`, `url`, `title`, `webmcp_tools` (full on initial open), optional `ax_tree`, and initial PNG `ImageContent` |
+| `browser_observe` | Yes | `handle_id`, `include_axt`, `include_screenshot`, `webmcp_tools_mode` | Fresh `capture_id`, `url`, `title`, `webmcp_tool_names` (or full `webmcp_tools` on change), optional `ax_tree`, and PNG `ImageContent` |
+| `browser_act` | No | `handle_id`, `action`, `args`, `expected_capture_id`, `allow_consequential`, `include_axt`, `include_screenshot`, `webmcp_tools_mode` | `action_result` + updated snapshot (`capture_id`, compact `webmcp_tool_names` when unchanged) + post-action PNG `ImageContent` |
+| `browser_close` | No | `handle_id` | Closes managed Chrome handle or cleanly detaches from an attached Chrome tab |
+
+> **Compact Snapshots (`webmcp_tools_mode`):** By default (`on_change`), `browser_open` returns full `webmcp_tools` schemas while subsequent `browser_observe` and `browser_act` calls return compact `webmcp_tool_names` + `webmcp_revision` whenever the tool catalog is unchanged (re-emitting full schemas automatically on navigation or `toolchange`). Pass `webmcp_tools_mode: "full"` to force full schemas, `"names"` for names only, or `"none"` to skip discovery.
+
+#### `browser_act` Action Arguments Reference
+
+All visual coordinates are normalized to `0–1000` (mapped to the handle's viewport):
+
+| Action | `args` Shape |
+| :--- | :--- |
+| `click`, `double_click`, `right_click`, `middle_click`, `hover`, `get_computed_style` | `{"x": 580, "y": 108}` |
+| `type` | `{"text": "hello", "x": 200, "y": 108, "clear_before_typing": false, "press_enter": false}` *(coordinates optional if target is already focused; supports `{{secret:NAME}}` and Shadow DOM)* |
+| `press_key`, `hotkey` | `{"key": "Enter"}` or `{"key": "ctrl+a"}` |
+| `scroll` | `{"direction": "down", "magnitude": 500}` or `{"delta_x": 0, "delta_y": 500}` |
+| `drag_and_drop` | `{"x": 100, "y": 200, "destination_x": 400, "destination_y": 200}` |
+| `navigate` | `{"url": "https://example.com"}` |
+| `wait` | `{"seconds": 1.5}` |
+| `go_back`, `go_forward`, `get_page_layout`, `webmcp_list_tools` | `{}` |
+| `webmcp_execute_tool` | `{"name": "describe_board", "args": {}}` |
+
+---
+
+## CLI → MCP Recipes
+
+### Mode A: Running a Gherkin Behavioral Scenario (`riptide_run`)
+
+CLI command:
+```bash
+./bin/riptide run \
+  --feature suites/webmcp-live/webmcp-studio.feature \
+  --tags "@creative" \
+  --secret-env GEMINI_API_KEY \
+  --allow-consequential-webmcp \
+  --max-turns 25
+```
+
+Equivalent `riptide_run` MCP tool call:
+```json
+{
+  "feature": "/abs/path/to/riptide/suites/webmcp-live/webmcp-studio.feature",
+  "tags": "@creative",
+  "secret_envs": ["GEMINI_API_KEY"],
+  "allow_consequential_webmcp": true,
+  "max_turns": 25
+}
+```
+
+> **Path & Secret Notes:**
+> - Relative `feature` and `--sessions-dir` paths resolve against the MCP server's working directory (typically the active workspace in `agy`). Use an **absolute path** for `feature` when invoking from another repository.
+> - `secret_envs` reads environment variables from the `riptide mcp` process (inherited from the shell that started your MCP client). If your MCP client launches without shell env inheritance, prefer `secret_files: ["GEMINI_API_KEY=/path/to/keyfile"]`.
+
+### Mode B: Stateful Browser + Secret Entry + WebMCP Flow
+
+1. Open with a secret reference:
+   ```json
+   {"url": "https://webmcp-live.ghc.wtf/", "secret_envs": ["GEMINI_API_KEY"]}
+   ```
+2. Type the secret into a Shadow DOM / standard input without exposing raw bytes to the model:
+   ```json
+   {
+     "handle_id": "<handle_id>",
+     "expected_capture_id": "cap-1",
+     "action": "type",
+     "args": {"x": 200, "y": 108, "text": "{{secret:GEMINI_API_KEY}}"}
+   }
+   ```
+3. Invoke a WebMCP page tool:
+   ```json
+   {
+     "handle_id": "<handle_id>",
+     "expected_capture_id": "cap-2",
+     "action": "webmcp_execute_tool",
+     "args": {"name": "describe_board", "args": {}}
+   }
+   ```
+4. Always close the handle when finished:
+   ```json
+   {"handle_id": "<handle_id>"}
+   ```
 
 ---
 
