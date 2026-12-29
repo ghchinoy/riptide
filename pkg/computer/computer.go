@@ -891,6 +891,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 	// thrash tracks recent (action, url) pairs to detect stuck loops.
 	thrash := newThrashWindow(9) // 9-entry window to catch a 3-cycle repeat
+	ackedCaptchas := make(map[string]bool)
 
 turnLoop:
 	for i := 0; i < maxTurns; i++ {
@@ -1120,6 +1121,27 @@ turnLoop:
 			if u, ok := resultMap["url"].(string); ok && u != "" {
 				turnURL = u
 				lastURL = u
+			}
+
+			// --- dc9: Programmatic CAPTCHA Detection & Intervention ---
+			if chromeDrv != nil {
+				if det, detErr := DetectCaptcha(ctx); detErr == nil && det.Detected {
+					captchaKey := lastURL + "|" + det.Kind
+					if !ackedCaptchas[captchaKey] {
+						explanation := fmt.Sprintf("Programmatic CAPTCHA detection (%s): %s. Human intervention required.", det.Kind, det.Detail)
+						emit(EventSafety, "CAPTCHA Barrier Detected", explanation)
+						if safetyHandler == nil {
+							emit(EventStatus, "No SafetyHandler registered — cannot bypass CAPTCHA barrier. Terminating.", nil)
+							break turnLoop
+						}
+						if !safetyHandler(explanation) {
+							emit(EventStatus, "User denied safety request (CAPTCHA barrier). Terminating.", nil)
+							break turnLoop
+						}
+						ackedCaptchas[captchaKey] = true
+						emit(EventStatus, "CAPTCHA intervention acknowledged. Proceeding.", nil)
+					}
+				}
 			}
 
 			// --- hyt.5: Loop / thrash detection ---
