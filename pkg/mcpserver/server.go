@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"log/slog"
 	"os"
@@ -39,6 +40,7 @@ import (
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/remote"
+	"github.com/ghchinoy/mcpkit/skills"
 	"github.com/ghchinoy/mcpkit/telemetry"
 	"github.com/ghchinoy/riptide/pkg/computer"
 	"github.com/ghchinoy/riptide/pkg/gherkin"
@@ -90,6 +92,16 @@ type Config struct {
 	// Hooks provides optional extension seams (for example OpenTelemetry
 	// middleware) without coupling core server dependencies to exporters.
 	Hooks telemetry.ServerHooks
+	// SkillsFS optionally overrides the embedded SEP-2640 Agent Skills filesystem.
+	SkillsFS fs.FS
+	// SkillsOptions optionally overrides SEP-2640 skill loading options.
+	SkillsOptions *skills.Options
+	// DisableSkills disables SEP-2640 Agent Skills registration when true.
+	DisableSkills bool
+	// MaxBrowserHandles caps concurrent Mode B Chrome handles (0 = unlimited).
+	MaxBrowserHandles int
+	// BrowserHandleIdleTTL evicts idle Mode B handles after this duration (0 = disabled).
+	BrowserHandleIdleTTL time.Duration
 }
 
 // Server wraps an mcp.Server alongside stateful Mode B browser handles.
@@ -97,6 +109,7 @@ type Server struct {
 	cfg    Config
 	logger *slog.Logger
 	mcp    *mcp.Server
+	skills *skills.Registry
 
 	handlesMu sync.Mutex
 	handles   map[string]*browserHandle
@@ -132,11 +145,29 @@ func New(cfg Config) (*Server, error) {
 		logger = NewStdioLogger(os.Stderr)
 	}
 
+	caps := &mcp.ServerCapabilities{
+		Logging: &mcp.LoggingCapabilities{},
+	}
+	var skillsFS fs.FS
+	var skillsOpts *skills.Options
+	if !cfg.DisableSkills {
+		skillsFS = cfg.SkillsFS
+		if skillsFS == nil {
+			skillsFS = embeddedSkillsFS
+		}
+		skillsOpts = cfg.SkillsOptions
+		if skillsOpts == nil {
+			skillsOpts = defaultSkillsOptions()
+		}
+		skills.ApplyCapabilities(caps, skillsOpts)
+	}
+
 	mcpServer := mcp.NewServer(&mcp.Implementation{
 		Name:    "riptide",
 		Version: cfg.Version,
 	}, &mcp.ServerOptions{
-		Logger: telemetry.StatelessServerLogger(logger),
+		Logger:       telemetry.StatelessServerLogger(logger),
+		Capabilities: caps,
 	})
 
 	middlewares := []mcp.Middleware{
@@ -148,10 +179,19 @@ func New(cfg Config) (*Server, error) {
 	}
 	mcpServer.AddReceivingMiddleware(middlewares...)
 
+	var skillsReg *skills.Registry
+	if !cfg.DisableSkills {
+		skillsReg, err = skills.Register(mcpServer, skillsFS, skillsOpts)
+		if err != nil {
+			return nil, fmt.Errorf("register embedded MCP skills: %w", err)
+		}
+	}
+
 	s := &Server{
 		cfg:     cfg,
 		logger:  logger,
 		mcp:     mcpServer,
+		skills:  skillsReg,
 		handles: make(map[string]*browserHandle),
 	}
 
@@ -167,6 +207,11 @@ func New(cfg Config) (*Server, error) {
 // MCPServer returns the underlying SDK server (useful for in-memory testing).
 func (s *Server) MCPServer() *mcp.Server {
 	return s.mcp
+}
+
+// Skills returns the registered SEP-2640 skills registry (nil when DisableSkills is true).
+func (s *Server) Skills() *skills.Registry {
+	return s.skills
 }
 
 // RunStdio serves MCP over stdin/stdout until ctx is cancelled or EOF.
