@@ -276,6 +276,20 @@ riptide run --attach http://localhost:9222 --prompt "Go to google.com"
 
 *Security note*: CDP exposes complete browser control over the specified debugging port. Restrict remote debugging ports to loopback interfaces (`127.0.0.1`) or secure isolated network namespaces.
 
+## Deployment & Security
+
+Riptide's managed Chrome sessions disable Chrome's internal renderer sandbox (`--no-sandbox`) for portability across standard headless Docker, Cloud Run, and CI containers (which typically lack `CAP_SYS_ADMIN` / unprivileged user namespaces) and apply browser hardening flags (`--disable-extensions`, `--disable-background-networking`, `--disable-default-apps`, `--disable-sync`). Because `--no-sandbox` relaxes renderer-to-OS isolation, apply OS-level compensating controls in production and CI:
+
+- **Run inside an isolated container or VM:** Run Riptide as a **non-root** user inside a Docker/OCI container with a restrictive `seccomp` profile, minimal capabilities, and an ephemeral filesystem (see [Runtime Isolation](docs/runtime_isolation.md) for container, Apple Container, Cloud Run Jobs, and GKE Agent Sandbox guidance).
+- **Never point Riptide at your primary personal browser profile:** Running an autonomous browser agent against a profile holding personal cookies, saved passwords, or active banking/email sessions exposes those credentials to untrusted web pages and indirect prompt injection. Always use Riptide's ephemeral managed profile or a dedicated `--user-data-dir`.
+- **Use session secrets (`--secret-file` / `--secret-env`):** Keep API keys and credentials out of prompts, Vertex AI payloads, and `session.log` by referencing `{{secret:NAME}}` placeholders.
+- **Enforce domain blocklists (`--block-domain`):** Intercept `navigate` and `go_forward` actions before Chrome leaves the current page:
+  ```bash
+  riptide run --block-domain evil.example.com --block-domain "*.ads.example.com" --prompt "..."
+  ```
+  You can also persist default blocked domains under `session.block_domains` in `~/.config/riptide/config.yaml`.
+- **Fail-closed safety confirmations:** When `safety_decision: require_confirmation` fires with no interactive `SafetyHandler` (headless/CI mode), Riptide terminates rather than auto-approving. See [Safety Best Practices Analysis](docs/safety_best_practices_analysis.md) for the full audit.
+
 ## Testing Scenarios
 We have documented several test scenarios to validate advanced capabilities like Drag & Drop, Hover, and long-session pruning.
 See [Test Scenarios](docs/test_scenarios.md) for details.

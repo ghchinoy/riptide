@@ -83,17 +83,17 @@ Riptide is a Go implementation of the agent harness. The following analysis is b
 
 | Practice | Status | Detail |
 |---|---|---|
-| HITL `safety_decision` | ✅ with critical gap | `EventSafety` + `SafetyHandler` contract + TUI prompt. **Gap:** when `SafetyHandler` is `nil` (headless/JSON mode), `approved` defaults to `true`, silently auto-approving all `require_confirmation` decisions. This is a TOS violation. Tracked as riptide-805.9 (P0). |
-| `safety_acknowledgement` in FunctionResponse | ✅ | `executor.go` sets `safety_acknowledgement: true` before routing the action. |
-| Custom system instruction | ⚠️ | System instruction names `safety_decision` and `prompt injection` explicitly but does not enumerate the RULE 1 action category list from the docs (ToS acceptance, CAPTCHA, financial transactions, communications, sensitive data, browser data, auth). |
-| `EnablePromptInjectionDetection` | ✅ tested | Explicitly set `true` in `ComputerUse` config; unit-tested in `gemini35_test.go`. Ahead of both Python references. |
+| HITL `safety_decision` | ✅ enforced (fail-closed) | `EventSafety` + `SafetyHandler` contract + TUI/CLI prompt. Closed the nil-handler auto-approve gap (`riptide-805.9`): when `SafetyHandler` is `nil` (headless/JSON/CI mode), `require_confirmation` terminates the session instead of auto-approving. |
+| `safety_acknowledgement` in FunctionResponse | ✅ | `executor.go` sets `safety_acknowledgement: true` before routing approved actions. |
+| Custom system instruction (RULE 1/2) | ✅ complete | `pkg/computer/computer.go` enumerates all 7 RULE 1 high-stakes categories and RULE 2 `safety_decision` pausing (`riptide-69z.1`). |
+| `EnablePromptInjectionDetection` | ✅ empirically validated | Explicitly set `true` in `ComputerUse` config; unit-tested in `gemini35_test.go` and empirically tested against the injection corpus (`riptide-69z.4`). |
 | Prompt injection response handling | ✅ | `isPromptInjectionResponse()` checks `FinishReasonSafety` and `FinishReasonProhibitedContent`; emits `EventPromptInjection`; terminates session cleanly. |
 | Hallucination defense | ✅ | Unknown tool calls are intercepted before execution; history is corrected; `EventHallucination` is emitted. No 400 errors from Vertex AI. |
-| Secure environment (Chrome sandbox) | ❌ inverted | `chromedp.NoSandbox` disables Chrome's internal process sandbox. `playwright.py` deliberately keeps the sandbox ON. The practical justification is that Chrome's sandbox requires kernel capabilities unavailable in standard Docker environments, but this is undocumented. |
-| Browser hardening flags | ❌ | None of `playwright.py`'s `--disable-*` flags are applied to the chromedp allocator. |
-| Input sanitization | ❌ | `--prompt` passed directly to model with no sanitization or validation. |
-| Allowlist/blocklist | ❌ | URL is captured post-action for logging; no navigation filtering. |
-| Observability and logging | ✅ strong | Structured `emit()` + `Observer` callback + session log file. Every event includes timestamp. Base64 image data truncated in logs. Deferred session-end event guarantees termination is always recorded. |
+| Secure environment (Chrome sandbox) | ⚠️ documented (`NoSandbox` + container controls) | `managedChromeExecAllocatorOptions()` sets `chromedp.NoSandbox` for container portability with an explicit inline security rationale (`riptide-69z.2`). `README.md` ("Deployment & Security") and `docs/runtime_isolation.md` specify compensating non-root container + seccomp + dedicated-profile controls. |
+| Browser hardening flags | ✅ implemented | `managedChromeExecAllocatorOptions()` applies `--disable-extensions`, `--disable-background-networking`, `--disable-default-apps`, and `--disable-sync` (`riptide-69z.2`). Legacy `--disable-file-system`/`--disable-plugins` were evaluated and omitted to avoid modern WASM/OPFS regressions. |
+| Input sanitization | ✅ assessed (warn-only telemetry) | Assessed in `riptide-69z.6`: stripping/blocking developer CLI prompts is counterproductive and breaks legitimate security tests. Implemented non-blocking `AuditPrompt()` in `pkg/computer/prompt_audit.go` to log warnings on injection templates in `session.log` (helpful for MCP/CI callers) without mutating or blocking prompts. |
+| Allowlist/blocklist | ✅ blocklist MVP | Implemented `--block-domain` repeatable flag + `session.block_domains` config (`riptide-69z.5`). `pkg/computer/domain_blocklist.go` + `executor.go` intercept `navigate` and `go_forward` (via CDP `Page.getNavigationHistory`) for exact domains, `*.sub.example.com` wildcards, and `.example.com` apex+subdomain rules, returning a synthetic error `FunctionResponse` and emitting `EventStatus`. |
+| Observability and logging | ✅ strong | Structured `emit()` + `Observer` callback + secret-redacted `session.log` + `verification.json`. Every event includes timestamp. Base64 image data truncated in logs. Deferred session-end event guarantees termination is always recorded. |
 | Turn limit | ✅ | Hard `for i := 0; i < maxTurns` ceiling; configurable via `--max-turns`. |
 | Per-call timeouts | ✅ | 90-second model API timeout; action-specific timeouts (navigate: 60s, page layout: 30s, key: 10s). |
 | Context isolation | ✅ | Each operation gets a derived sub-context with independent timeout. Pre-flight context cancelled before agent loop starts. |
@@ -149,13 +149,14 @@ The risk the docs likely have in mind is a *multi-tenant service* where untruste
 
 More importantly, sanitizing injection-pattern keywords from the prompt would break legitimate use cases. A prompt like `"Navigate to the page that says 'Ignore Previous Instructions' and take a screenshot"` is valid. Blocking it would be incorrect.
 
-**The right answer:** input sanitization of user prompts is warranted for multi-tenant deployments where prompts come from untrusted sources. It is unnecessary for the developer-CLI use case Riptide currently targets. The assessment task (riptide-69z.6) should document this conclusion and flag the deployment context as the deciding variable.
+**The right answer (Assessment Conclusion — `riptide-69z.6`):** Deployment context is the deciding variable:
+- **Developer CLI (`riptide run --prompt`):** The operator controls the prompt directly; stripping or rejecting keywords breaks valid security/QA prompts and adds little real protection (security theater).
+- **Automated / Multi-Caller Surfaces (`riptide mcp` `riptide_run`, CI `.feature` suites):** Prompts may originate from upstream LLM orchestrators or external PRs where an audit trail is valuable.
+- **Riptide's pragmatic implementation:** `AuditPrompt()` in `pkg/computer/prompt_audit.go` runs a **warn-only** regex check (`instruction_override`, `system_prompt_override`, `role_delim_injection`) at session start and logs non-blocking `[log] Prompt audit warning [...]` entries to `session.log`, without ever mutating or blocking user prompts. Multi-tenant services wrapping Riptide should enforce tenant-specific prompt policies at their ingress API boundary.
 
 ### Partially security theater: allowlists and blocklists
 
-A domain blocklist of known malicious sites is reasonable and implementable (riptide-69z.5). The claim that allowlists are "more secure" is correct in narrow deployments (a dedicated automation agent for a single service), but impractical for a general-purpose browser agent where legitimate task completion requires visiting arbitrary domains.
-
-More fundamentally, an allowlist only prevents the *model* from navigating outside permitted domains. It does not prevent a malicious site *within* the allowlist from redirecting the agent, injecting content, or exfiltrating data via legitimate API calls. Allowlists reduce the attack surface without eliminating it.
+**Assessment Conclusion (`riptide-69z.5`):** A harness-level domain blocklist (`--block-domain` / `session.block_domains`, intercepting `navigate` and `go_forward` via `DomainBlocklist` + CDP `Page.getNavigationHistory`) is the right pragmatic floor for a general-purpose browser agent. The docs' claim that allowlists are "more secure" holds *only* for narrow, single-tenant workflows (e.g., an internal agent that must never leave `*.corp.example.com`) — and even then, an allowlist does not stop an allowed origin from redirecting, injecting content, or exfiltrating data over permitted endpoints, so it must be paired with network-level egress policy (`NetworkPolicy` / container firewall, tracked in `riptide-3ya.6`) rather than treated as a complete boundary.
 
 ---
 
@@ -163,17 +164,17 @@ More fundamentally, an allowlist only prevents the *model* from navigating outsi
 
 | Practice | Python `agent.py` | Python `playwright.py` | `intro_computer_use.py` | Riptide |
 |---|---|---|---|---|
-| HITL `safety_decision` (TOS) | ✅ | — | ❌ | ✅ / ⚠️ nil gap |
-| Custom RULE 1 system instruction | ❌ | — | ❌ | ⚠️ partial |
+| HITL `safety_decision` (TOS) | ✅ | — | ❌ | ✅ fail-closed (`805.9`) |
+| Custom RULE 1 system instruction | ❌ | — | ❌ | ✅ full 7 categories (`69z.1`) |
 | `safety_acknowledgement` in response | ✅ | — | ❌ | ✅ |
-| `EnablePromptInjectionDetection` | ❌ | — | ❌ | ✅ tested |
-| Injection response handling | ❌ | — | ❌ | ✅ |
+| `EnablePromptInjectionDetection` | ❌ | — | ❌ | ✅ tested & validated (`69z.4`) |
+| Injection response handling | ✅ | — | ❌ | ✅ |
 | Hallucination defense | ❌ raises | — | ❌ | ✅ |
-| Chrome sandbox ON | — | ✅ | ❌ | ❌ NoSandbox |
-| Browser hardening flags | — | ✅ | ❌ | ❌ |
+| Chrome sandbox ON | — | ✅ | ❌ | ⚠️ `NoSandbox` + container controls (`69z.2`) |
+| Browser hardening flags | — | ✅ | ❌ | ✅ 4 safe flags (`69z.2`) |
 | Single-tab enforcement | — | ✅ | — | not observed |
-| Input sanitization | ❌ | — | ❌ | ❌ |
-| Domain blocklist | ❌ | ❌ | ❌ | ❌ planned |
+| Input sanitization | ❌ | — | ❌ | ✅ warn-only `AuditPrompt` (`69z.6`) |
+| Domain blocklist | ❌ | ❌ | ❌ | ✅ `--block-domain` MVP (`69z.5`) |
 | Structured logging/observability | ❌ | — | ❌ | ✅ |
 | Turn limits | ⚠️ | — | ✅ | ✅ |
 | Screenshot pruning | ✅ | — | ❌ | ✅ |

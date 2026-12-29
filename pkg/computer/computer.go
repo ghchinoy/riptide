@@ -391,6 +391,47 @@ func formatActionSummary(turn int, fc *genai.FunctionCall, actionName string, re
 	return secrets.RedactString(sb.String())
 }
 
+// managedChromeExecAllocatorOptions constructs the Chrome launch flags for
+// Riptide-managed headless/headed browser sessions.
+//
+// Security rationale for chromedp.NoSandbox (riptide-69z.2):
+// Chrome's internal renderer sandbox requires Linux kernel user-namespace /
+// SUID capabilities (e.g. CAP_SYS_ADMIN or unprivileged clone3/userns) that are
+// routinely absent in standard Docker, Cloud Run, and CI containers. Riptide
+// therefore sets chromedp.NoSandbox so managed runs work portably in container
+// environments, with OS-level isolation as the expected compensating control:
+// run Riptide inside a non-root container/VM with a restrictive seccomp profile,
+// ephemeral filesystem, and dedicated browser profile (never against a developer's
+// primary browser profile containing personal cookies or saved passwords).
+// See README.md ("Deployment & Security") and docs/runtime_isolation.md.
+//
+// Hardening flags aligned with Google's playwright.py reference:
+//   - disable-extensions, disable-background-networking, disable-default-apps,
+//     disable-sync reduce attack surface and eliminate unsolicited background
+//     network traffic during agent sessions.
+//   - Legacy --disable-file-system and --disable-plugins are intentionally
+//     omitted: they are deprecated/no-op in modern Chromium and can interfere
+//     with modern WASM/OPFS/WebMCP pages; ephemeral temp profiles + container
+//     isolation provide stronger filesystem boundaries.
+func managedChromeExecAllocatorOptions(userAgent string, showBrowser bool) []chromedp.ExecAllocatorOption {
+	execOpts := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.WindowSize(1280, 1024),
+		chromedp.NoSandbox,
+		chromedp.DisableGPU,
+		chromedp.Flag("disable-extensions", true),
+		chromedp.Flag("disable-background-networking", true),
+		chromedp.Flag("disable-default-apps", true),
+		chromedp.Flag("disable-sync", true),
+		chromedp.UserAgent(userAgent),
+	)
+	if showBrowser {
+		execOpts = append(execOpts, chromedp.Flag("headless", false))
+	} else {
+		execOpts = append(execOpts, chromedp.Headless)
+	}
+	return execOpts
+}
+
 // RunOptions encapsulates all runtime configuration parameters for computer.Run.
 type RunOptions struct {
 	Driver                   Driver     // Optional pre-constructed Driver (overrides DriverKind).
@@ -549,17 +590,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				}
 			} else {
 				emit(EventStatus, "Initializing browser allocator...", nil)
-				execOpts := append(chromedp.DefaultExecAllocatorOptions[:],
-					chromedp.WindowSize(1280, 1024),
-					chromedp.NoSandbox,
-					chromedp.DisableGPU,
-					chromedp.UserAgent(opts.UserAgent),
-				)
-				if opts.ShowBrowser {
-					execOpts = append(execOpts, chromedp.Flag("headless", false))
-				} else {
-					execOpts = append(execOpts, chromedp.Headless)
-				}
+				execOpts := managedChromeExecAllocatorOptions(opts.UserAgent, opts.ShowBrowser)
 				allocCtx, allocCancel = chromedp.NewExecAllocator(ctx, execOpts...)
 			}
 			defer allocCancel()
@@ -730,6 +761,9 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 	// Initial user message (scrub any raw registered secret values if accidentally pasted).
 	safePrompt := opts.Secrets.RedactString(prompt)
+	for _, w := range AuditPrompt(safePrompt) {
+		emit(EventLog, fmt.Sprintf("Prompt audit warning [%s]: %s (non-blocking)", w.Rule, w.Message), nil)
+	}
 	fullPrompt := safePrompt
 	if opts.Mode == "audit" {
 		fullPrompt += "\n\nAdditionally, perform a 'Visual Health' audit of the page. Identify contrast violations, elements overflowing containers, or inconsistent margins. Return your final report in a structured JSON format if possible."
