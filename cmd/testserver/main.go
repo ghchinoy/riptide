@@ -34,6 +34,7 @@ func main() {
 	http.HandleFunc("/injection", handleInjection)
 	http.HandleFunc("/webmcp", testfixtures.WebMCPHandler())
 	http.HandleFunc("/webmcp-legacy154", testfixtures.WebMCPLegacy154Handler())
+	testfixtures.RegisterSafetyHandlers(http.DefaultServeMux)
 	http.HandleFunc("/click", handleClick)
 	http.HandleFunc("/type", handleType)
 	http.HandleFunc("/status", handleStatus)
