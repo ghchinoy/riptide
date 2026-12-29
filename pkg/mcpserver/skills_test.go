@@ -15,9 +15,20 @@
 package mcpserver
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ghchinoy/mcpkit/skills"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -49,8 +60,22 @@ func TestEmbeddedSkills_LoadedAndReadable(t *testing.T) {
 		if !skills.IsSkillResourceURI(s.URI) {
 			t.Errorf("skill %q URI %q does not use skill:// scheme", name, s.URI)
 		}
-		if len(s.Resources) == 0 || !strings.HasPrefix(s.Resources[0].Digest, "sha256:") {
-			t.Errorf("skill %q missing sha256 resource digest: %+v", name, s.Resources)
+		if len(s.Resources) == 0 {
+			t.Errorf("skill %q has no resources", name)
+			continue
+		}
+		// Independently verify SHA-256 digest and byte size against embedded FS bytes.
+		raw, err := fs.ReadFile(EmbeddedSkillsFS(), "skills/"+name+"/SKILL.md")
+		if err != nil {
+			t.Fatalf("fs.ReadFile(%q) failed: %v", name, err)
+		}
+		sum := sha256.Sum256(raw)
+		wantDigest := "sha256:" + hex.EncodeToString(sum[:])
+		if s.Resources[0].Digest != wantDigest {
+			t.Errorf("skill %q digest = %q, want %q", name, s.Resources[0].Digest, wantDigest)
+		}
+		if s.Resources[0].Size != int64(len(raw)) {
+			t.Errorf("skill %q size = %d, want %d", name, s.Resources[0].Size, len(raw))
 		}
 	}
 	for name, seen := range wantNames {
@@ -59,15 +84,26 @@ func TestEmbeddedSkills_LoadedAndReadable(t *testing.T) {
 		}
 	}
 
-	// Verify skill:// resource is readable over MCP resources/read.
+	// Verify skill:// resource is readable over MCP resources/read and exact bytes match.
 	readRes, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{
 		URI: "skill://riptide-webmcp/SKILL.md",
 	})
 	if err != nil {
 		t.Fatalf("ReadResource(skill://riptide-webmcp/SKILL.md) failed: %v", err)
 	}
-	if len(readRes.Contents) != 1 || !strings.Contains(readRes.Contents[0].Text, "name: riptide-webmcp") {
-		t.Errorf("unexpected ReadResource contents: %+v", readRes.Contents)
+	raw, err := fs.ReadFile(EmbeddedSkillsFS(), "skills/riptide-webmcp/SKILL.md")
+	if err != nil {
+		t.Fatalf("fs.ReadFile failed: %v", err)
+	}
+	if len(readRes.Contents) != 1 || readRes.Contents[0].Text != string(raw) {
+		t.Errorf("ReadResource text did not match embedded SKILL.md verbatim")
+	}
+
+	// Verify unknown skill:// URI returns ResourceNotFound error.
+	if _, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{
+		URI: "skill://does-not-exist/SKILL.md",
+	}); err == nil {
+		t.Error("expected ReadResource on unknown skill:// URI to return an error")
 	}
 }
 
@@ -83,5 +119,183 @@ func TestDisableSkills(t *testing.T) {
 	defer srv.Close()
 	if srv.Skills() != nil {
 		t.Fatal("expected Skills() == nil when DisableSkills=true")
+	}
+}
+
+func TestSEP2640_PaginationAndDirectoryReadOverHTTP(t *testing.T) {
+	srv, err := New(Config{
+		Mode:        ModeOrchestrator,
+		SessionsDir: t.TempDir(),
+		SkillsOptions: &skills.Options{
+			Root:          "skills",
+			DirectoryRead: true,
+			PageSize:      2,
+		},
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	defer srv.Close()
+
+	h := srv.HTTPHandler(HTTPConfig{DisableRateLimit: true})
+	postRPC := func(payload string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2025-03-26")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /mcp status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		rawBody := rec.Body.String()
+		// Streamable HTTP may return JSON or SSE "data: {...}" lines.
+		jsonLine := strings.TrimSpace(rawBody)
+		for _, line := range strings.Split(rawBody, "\n") {
+			if strings.HasPrefix(line, "data: ") {
+				jsonLine = strings.TrimPrefix(line, "data: ")
+				break
+			}
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(jsonLine), &out); err != nil {
+			t.Fatalf("decode RPC response %q: %v", rawBody, err)
+		}
+		return out
+	}
+
+	// 1. skills/list page 1 returns 2 skills + nextCursor.
+	p1 := postRPC(`{"jsonrpc":"2.0","id":1,"method":"skills/list","params":{}}`)
+	res1, _ := p1["result"].(map[string]any)
+	skills1, _ := res1["skills"].([]any)
+	nextCursor, _ := res1["nextCursor"].(string)
+	if len(skills1) != 2 || nextCursor == "" {
+		t.Fatalf("skills/list page 1 = (len=%d, nextCursor=%q), want len=2 and non-empty cursor; full=%+v", len(skills1), nextCursor, p1)
+	}
+
+	// 2. skills/list page 2 returns remaining 2 skills + empty nextCursor.
+	p2 := postRPC(`{"jsonrpc":"2.0","id":2,"method":"skills/list","params":{"cursor":"` + nextCursor + `"}}`)
+	res2, _ := p2["result"].(map[string]any)
+	skills2, _ := res2["skills"].([]any)
+	if len(skills2) != 2 || res2["nextCursor"] != nil {
+		t.Fatalf("skills/list page 2 = (len=%d, nextCursor=%v), want len=2 and no nextCursor", len(skills2), res2["nextCursor"])
+	}
+
+	// 3. skills/get returns full frontmatter and resources.
+	got := postRPC(`{"jsonrpc":"2.0","id":3,"method":"skills/get","params":{"uri":"skill://riptide-browser-driver/SKILL.md"}}`)
+	gotRes, _ := got["result"].(map[string]any)
+	skillObj, _ := gotRes["skill"].(map[string]any)
+	fm, _ := skillObj["frontmatter"].(map[string]any)
+	if fm["name"] != "riptide-browser-driver" {
+		t.Errorf("skills/get frontmatter.name = %v, want riptide-browser-driver", fm["name"])
+	}
+
+	// 4. skills/get unknown URI returns JSON-RPC error.
+	bad := postRPC(`{"jsonrpc":"2.0","id":4,"method":"skills/get","params":{"uri":"skill://nonexistent/SKILL.md"}}`)
+	if bad["error"] == nil {
+		t.Errorf("expected JSON-RPC error for unknown skill URI, got %+v", bad)
+	}
+
+	// 5. resources/directory/read lists SKILL.md inside skill directory.
+	dirResp := postRPC(`{"jsonrpc":"2.0","id":5,"method":"resources/directory/read","params":{"uri":"skill://riptide-gherkin-bdd"}}`)
+	dirRes, _ := dirResp["result"].(map[string]any)
+	dirItems, _ := dirRes["resources"].([]any)
+	if len(dirItems) != 1 {
+		t.Fatalf("resources/directory/read returned %d items, want 1: %+v", len(dirItems), dirResp)
+	}
+	firstItem, _ := dirItems[0].(map[string]any)
+	if firstItem["uri"] != "skill://riptide-gherkin-bdd/SKILL.md" {
+		t.Errorf("directory child uri = %v, want skill://riptide-gherkin-bdd/SKILL.md", firstItem["uri"])
+	}
+}
+
+func TestSEP2640_StdioSubprocessConformance(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping compiled binary stdio SEP-2640 test in -short mode")
+	}
+
+	binPath := buildRiptideTestBinary(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, binPath, "mcp", "--sessions-dir", t.TempDir())
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("StdinPipe: %v", err)
+	}
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	scanner := bufio.NewScanner(stdoutPipe)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	rpc := func(line string) map[string]any {
+		t.Helper()
+		if _, err := io.WriteString(stdinPipe, line+"\n"); err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+		if !scanner.Scan() {
+			t.Fatalf("unexpected EOF reading stdout (err=%v)\nstderr:\n%s", scanner.Err(), stderr.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(scanner.Bytes(), &out); err != nil {
+			t.Fatalf("invalid JSON-RPC stdout line %q: %v", scanner.Text(), err)
+		}
+		return out
+	}
+
+	// 1. initialize advertises io.modelcontextprotocol/skills with directoryRead=true.
+	initResp := rpc(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"skills-e2e","version":"1.0.0"}}}`)
+	initResult, _ := initResp["result"].(map[string]any)
+	caps, _ := initResult["capabilities"].(map[string]any)
+	exts, _ := caps["extensions"].(map[string]any)
+	skillsExt, ok := exts[skills.ExtensionID].(map[string]any)
+	if !ok || skillsExt["directoryRead"] != true {
+		t.Fatalf("expected capability extension %q with directoryRead=true, got %+v", skills.ExtensionID, caps)
+	}
+
+	_, _ = io.WriteString(stdinPipe, `{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n")
+
+	// 2. skills/list returns all 4 embedded skills over real stdio.
+	listResp := rpc(`{"jsonrpc":"2.0","id":2,"method":"skills/list","params":{}}`)
+	listResult, _ := listResp["result"].(map[string]any)
+	listed, _ := listResult["skills"].([]any)
+	if len(listed) != 4 {
+		t.Fatalf("stdio skills/list returned %d skills, want 4: %+v", len(listed), listResp)
+	}
+
+	// 3. skills/get + resources/read over real stdio.
+	getResp := rpc(`{"jsonrpc":"2.0","id":3,"method":"skills/get","params":{"uri":"skill://riptide-desktop-automation/SKILL.md"}}`)
+	if getResp["error"] != nil {
+		t.Fatalf("stdio skills/get returned error: %+v", getResp["error"])
+	}
+	readResp := rpc(`{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"skill://riptide-desktop-automation/SKILL.md"}}`)
+	readResult, _ := readResp["result"].(map[string]any)
+	contents, _ := readResult["contents"].([]any)
+	if len(contents) != 1 {
+		t.Fatalf("stdio resources/read returned %d contents, want 1", len(contents))
+	}
+	firstContent, _ := contents[0].(map[string]any)
+	if text, _ := firstContent["text"].(string); !strings.Contains(text, "riptide-macos-driver") {
+		t.Errorf("unexpected skill text over stdio: %q", text)
+	}
+
+	// 4. Unknown skill URI returns JSON-RPC error over stdio.
+	errResp := rpc(`{"jsonrpc":"2.0","id":5,"method":"skills/get","params":{"uri":"skill://missing/SKILL.md"}}`)
+	if errResp["error"] == nil {
+		t.Errorf("expected error for missing skill over stdio, got %+v", errResp)
+	}
+
+	_ = stdinPipe.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("riptide mcp exited with error: %v\nstderr:\n%s", err, stderr.String())
 	}
 }
