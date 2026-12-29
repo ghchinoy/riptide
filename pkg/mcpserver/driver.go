@@ -50,7 +50,12 @@ type browserHandle struct {
 	lastCaptureID      string
 	lastWebMCPDigest   string
 	lastWebMCPHasTools bool
+	lastUsed           time.Time
 	closed             bool
+}
+
+func (h *browserHandle) touchLocked(now time.Time) {
+	h.lastUsed = now
 }
 
 // WebMCPToolsMode controls how WebMCP tool schemas are included in Mode B
@@ -208,6 +213,18 @@ func (s *Server) handleBrowserOpen(_ context.Context, _ *mcp.CallToolRequest, in
 		return nil, browserSnapshot{}, err
 	}
 
+	// Reap expired handles before checking the concurrent handle cap so
+	// abandoned sessions do not block new browser_open requests.
+	s.reapIdleHandles(time.Now())
+	if s.cfg.MaxBrowserHandles > 0 {
+		s.handlesMu.Lock()
+		active := len(s.handles)
+		s.handlesMu.Unlock()
+		if active >= s.cfg.MaxBrowserHandles {
+			return nil, browserSnapshot{}, fmt.Errorf("maximum concurrent browser handles (%d) reached; close an existing handle via browser_close first", s.cfg.MaxBrowserHandles)
+		}
+	}
+
 	width, height := in.Width, in.Height
 	if width <= 0 {
 		width = 1280
@@ -268,6 +285,7 @@ func (s *Server) handleBrowserOpen(_ context.Context, _ *mcp.CallToolRequest, in
 		allocCancel: allocCancel,
 		ctxCancel:   bCancel,
 		browserCtx:  bCtx,
+		lastUsed:    time.Now(),
 	}
 
 	// Initialize the browser target on the long-lived bCtx first so cancelling
@@ -303,6 +321,11 @@ func (s *Server) handleBrowserOpen(_ context.Context, _ *mcp.CallToolRequest, in
 	}
 
 	s.handlesMu.Lock()
+	if s.cfg.MaxBrowserHandles > 0 && len(s.handles) >= s.cfg.MaxBrowserHandles {
+		s.handlesMu.Unlock()
+		h.close()
+		return nil, browserSnapshot{}, fmt.Errorf("maximum concurrent browser handles (%d) reached; close an existing handle via browser_close first", s.cfg.MaxBrowserHandles)
+	}
 	s.handles[h.id] = h
 	s.handlesMu.Unlock()
 
@@ -347,6 +370,7 @@ func (s *Server) handleBrowserObserve(_ context.Context, _ *mcp.CallToolRequest,
 	if h.closed {
 		return nil, browserSnapshot{}, fmt.Errorf("browser handle %q is closed", in.HandleID)
 	}
+	h.touchLocked(time.Now())
 
 	snap, png, err := h.captureLocked(in.IncludeAXT, wantShot, toolsMode)
 	if err != nil {
@@ -377,6 +401,7 @@ func (s *Server) handleBrowserAct(_ context.Context, _ *mcp.CallToolRequest, in 
 	if h.closed {
 		return nil, browserActOutput{}, fmt.Errorf("browser handle %q is closed", in.HandleID)
 	}
+	h.touchLocked(time.Now())
 	if in.ExpectedCaptureID != "" && in.ExpectedCaptureID != h.lastCaptureID {
 		return nil, browserActOutput{}, fmt.Errorf("stale capture_id %q (current is %q); call browser_observe first", in.ExpectedCaptureID, h.lastCaptureID)
 	}
@@ -464,6 +489,33 @@ func (s *Server) deleteHandle(id string) *browserHandle {
 	delete(s.handles, id)
 	s.handlesMu.Unlock()
 	return h
+}
+
+// reapIdleHandles closes and removes any Mode B browser handles whose lastUsed
+// timestamp exceeds cfg.BrowserHandleIdleTTL. Returns the count evicted.
+func (s *Server) reapIdleHandles(now time.Time) int {
+	ttl := s.cfg.BrowserHandleIdleTTL
+	if ttl <= 0 {
+		return 0
+	}
+
+	s.handlesMu.Lock()
+	var expired []*browserHandle
+	for id, h := range s.handles {
+		h.mu.Lock()
+		idle := !h.closed && !h.lastUsed.IsZero() && now.Sub(h.lastUsed) >= ttl
+		h.mu.Unlock()
+		if idle {
+			expired = append(expired, h)
+			delete(s.handles, id)
+		}
+	}
+	s.handlesMu.Unlock()
+
+	for _, h := range expired {
+		h.close()
+	}
+	return len(expired)
 }
 
 func (h *browserHandle) captureLocked(includeAXT, includeScreenshot bool, toolsMode WebMCPToolsMode) (browserSnapshot, []byte, error) {
