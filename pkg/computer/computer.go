@@ -18,6 +18,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log"
@@ -415,6 +416,7 @@ type RunOptions struct {
 	TabID                    string
 	TabURLMatch              string
 	Secrets                  *SecretStore
+	BlockedDomains           []string
 	Invariants               *InvariantConfig
 	VerifyOutcomes           []gherkin.Step
 }
@@ -471,6 +473,11 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	// This guarantees downstream parsers (TUI, Web Viewer) know the run has terminated,
 	// regardless of whether it succeeded, hit max turns, or threw a fatal error.
 	defer emit(EventStatus, "Session Finished.", nil)
+
+	blocklist, err := NewDomainBlocklist(opts.BlockedDomains)
+	if err != nil {
+		return fmt.Errorf("invalid domain blocklist: %w", err)
+	}
 
 	// 0. Setup Output
 	sessionPath := filepath.Join(sessionsDir, sessionID)
@@ -575,6 +582,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				Emit:               emit,
 			})
 			ctx = WithSecretStore(ctx, opts.Secrets)
+			ctx = WithDomainBlocklist(ctx, blocklist)
 
 			if opts.Invariants != nil {
 				monitor = NewInvariantMonitor(*opts.Invariants, opts.Secrets)
@@ -969,6 +977,10 @@ turnLoop:
 			resultMap, execErr := drv.Act(ctx, fc)
 			if execErr != nil {
 				log.Printf("Execute error: %v", execErr)
+				var blockedErr *DomainBlockedError
+				if errors.As(execErr, &blockedErr) {
+					emit(EventStatus, fmt.Sprintf("Blocked %s to %s (matched --block-domain %q)", blockedErr.Action, blockedErr.Host, blockedErr.Pattern), nil)
+				}
 			}
 			actionSummaries = append(actionSummaries, formatActionSummary(i+1, fc, actionName, resultMap, execErr, opts.Secrets))
 			if actionName == "webmcp_execute_tool" && resultMap != nil {

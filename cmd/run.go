@@ -121,6 +121,7 @@ func init() {
 	f.StringArray("secret", nil, "Session secret as NAME=VALUE (reference in prompt as {{secret:NAME}}; repeatable)")
 	f.StringArray("secret-file", nil, "Load session secret from file as NAME=/path/to/file (reference as {{secret:NAME}}; repeatable)")
 	f.StringArray("secret-env", nil, "Load session secret from env var as NAME=ENV_VAR or ENV_VAR (reference as {{secret:NAME}}; repeatable)")
+	f.StringArray("block-domain", nil, "Block navigation to matching domain or wildcard subdomain (e.g. evil.example.com, *.ads.example.com; repeatable)")
 	f.Bool("invariants", false, "Enable Layer 1 continuous CDP invariants (default: true with --feature, false with --prompt)")
 	f.Bool("verify", true, "Enable Layer 3 read-only Then step verification when running --feature (ignored if no Then steps)")
 }
@@ -214,6 +215,12 @@ func runSession(cmd *cobra.Command, _ []string) error {
 	secretStore, err := loadSessionSecrets(secretSpecs, secretFileSpecs, secretEnvSpecs)
 	if err != nil {
 		return fmt.Errorf("invalid session secret configuration: %w", err)
+	}
+	cliBlockedDomains, _ := flags.GetStringArray("block-domain")
+	blockedDomains := append([]string{}, viper.GetStringSlice("session.block_domains")...)
+	blockedDomains = append(blockedDomains, cliBlockedDomains...)
+	if _, err := computer.NewDomainBlocklist(blockedDomains); err != nil {
+		return err
 	}
 
 	if flags.Changed("thinking-budget") && flags.Changed("thinking-level") {
@@ -336,6 +343,7 @@ func runSession(cmd *cobra.Command, _ []string) error {
 		TabID:                    tabID,
 		TabURLMatch:              tabURLMatch,
 		Secrets:                  secretStore,
+		BlockedDomains:           blockedDomains,
 		Invariants:               invCfg,
 		VerifyOutcomes:           verifyOutcomes,
 	}

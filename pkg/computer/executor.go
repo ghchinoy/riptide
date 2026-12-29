@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 	"google.golang.org/genai"
 )
@@ -143,6 +145,21 @@ func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (
 		log.Printf("Resolved session secret placeholder(s): %v", usedSecrets)
 	}
 
+	// Enforce domain blocklist before executing navigation actions.
+	if bl := domainBlocklistFromContext(ctx); bl != nil {
+		if blockedErr := checkNavigationBlocklist(ctx, bl, action, execArgs); blockedErr != nil {
+			res["blocked"] = true
+			res["output"] = blockedErr.Error()
+			res["error"] = blockedErr.Error()
+			currentURL, urlErr := chromedp.Run(ctx, chromedp.Evaluate[string]("window.location.href"))
+			if urlErr != nil {
+				currentURL = "unknown"
+			}
+			res["url"] = secrets.RedactString(currentURL)
+			return res, blockedErr
+		}
+	}
+
 	// Dynamic Timeout Selection (TODO: move timeouts into registry metadata?)
 	timeout := 20 * time.Second
 	switch action {
@@ -171,4 +188,39 @@ func Execute(ctx context.Context, call *genai.FunctionCall, width, height int) (
 	res["url"] = secrets.RedactString(currentURL)
 
 	return res, secrets.RedactError(err)
+}
+
+func checkNavigationBlocklist(ctx context.Context, bl *DomainBlocklist, action string, args map[string]any) *DomainBlockedError {
+	switch action {
+	case "navigate":
+		targetURL, _ := args["url"].(string)
+		if blocked, pat, host := bl.Match(targetURL); blocked {
+			return &DomainBlockedError{
+				Action:  action,
+				URL:     targetURL,
+				Host:    host,
+				Pattern: pat,
+			}
+		}
+	case "go_forward":
+		histCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		hist, err := chromedp.Call(histCtx, page.GetNavigationHistory, cdp.Empty{})
+		if err != nil {
+			return nil
+		}
+		nextIdx := int(hist.CurrentIndex) + 1
+		if nextIdx >= 0 && nextIdx < len(hist.Entries) {
+			nextURL := hist.Entries[nextIdx].URL
+			if blocked, pat, host := bl.Match(nextURL); blocked {
+				return &DomainBlockedError{
+					Action:  action,
+					URL:     nextURL,
+					Host:    host,
+					Pattern: pat,
+				}
+			}
+		}
+	}
+	return nil
 }

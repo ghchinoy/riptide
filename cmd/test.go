@@ -107,6 +107,7 @@ func init() {
 	f.StringArray("secret", nil, "Session secret as NAME=VALUE (reference in prompts as {{secret:NAME}}; repeatable)")
 	f.StringArray("secret-file", nil, "Load session secret from file as NAME=/path/to/file (reference as {{secret:NAME}}; repeatable)")
 	f.StringArray("secret-env", nil, "Load session secret from env var as NAME=ENV_VAR or ENV_VAR (reference as {{secret:NAME}}; repeatable)")
+	f.StringArray("block-domain", nil, "Block navigation to matching domain or wildcard subdomain (e.g. evil.example.com, *.ads.example.com; repeatable)")
 
 	f.Bool("dry-run", false, "Preview expanded execution matrix without requiring GCP credentials or launching Chrome")
 }
@@ -137,6 +138,7 @@ type testExecConfig struct {
 	VerifyFlag               bool
 	ManifestInvariants       *suite.InvariantSpec
 	Secrets                  *computer.SecretStore
+	BlockedDomains           []string
 }
 
 func runTestSuite(cmd *cobra.Command, args []string) error {
@@ -280,6 +282,12 @@ func runTestSuite(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("invalid session secret configuration: %w", err)
 	}
+	cliBlockedDomains, _ := flags.GetStringArray("block-domain")
+	blockedDomains := append([]string{}, viper.GetStringSlice("session.block_domains")...)
+	blockedDomains = append(blockedDomains, cliBlockedDomains...)
+	if _, err := computer.NewDomainBlocklist(blockedDomains); err != nil {
+		return err
+	}
 
 	// Warn once per unique legacy/deprecated model in the expanded matrix.
 	warnedModels := make(map[string]bool)
@@ -326,6 +334,7 @@ func runTestSuite(cmd *cobra.Command, args []string) error {
 		VerifyFlag:               verifyFlag,
 		ManifestInvariants:       manifest.Invariants,
 		Secrets:                  secretStore,
+		BlockedDomains:           blockedDomains,
 	}
 
 	ctx, cancel := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM)
@@ -560,6 +569,7 @@ func executeTestCase(ctx context.Context, client *genai.Client, cfg testExecConf
 		TabID:                    cfg.TabID,
 		TabURLMatch:              cfg.TabURLMatch,
 		Secrets:                  cfg.Secrets,
+		BlockedDomains:           cfg.BlockedDomains,
 		Invariants:               invCfg,
 		VerifyOutcomes:           verifyOutcomes,
 	}

@@ -118,6 +118,7 @@ func initViper() {
 	viper.SetDefault("session.video", false)
 	viper.SetDefault("session.show_browser", false)
 	viper.SetDefault("session.mode", "default")
+	viper.SetDefault("session.block_domains", []string{})
 	viper.SetDefault("tui.enabled", true)
 	viper.SetDefault("tui.quit_on_exit", false)
 	viper.SetDefault("tui.high_contrast", false)
