@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,7 @@ import (
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/remote"
+	"github.com/ghchinoy/mcpkit/telemetry"
 	"github.com/ghchinoy/riptide/pkg/computer"
 	"github.com/ghchinoy/riptide/pkg/gherkin"
 	"github.com/ghchinoy/riptide/pkg/viewer"
@@ -78,12 +80,23 @@ type Config struct {
 	GoogleLocation   string
 	DefaultModel     string
 	DefaultUserAgent string
+	// Logger receives structured MCP telemetry events (defaults to
+	// NewStdioLogger(os.Stderr) so os.Stdout remains reserved for JSON-RPC).
+	Logger *slog.Logger
+	// DefaultTransport labels telemetry records when an outer transport (such as
+	// mcpkit/transport.Multiplexer) has not already attached one (defaults to
+	// TransportStdio).
+	DefaultTransport string
+	// Hooks provides optional extension seams (for example OpenTelemetry
+	// middleware) without coupling core server dependencies to exporters.
+	Hooks telemetry.ServerHooks
 }
 
 // Server wraps an mcp.Server alongside stateful Mode B browser handles.
 type Server struct {
-	cfg Config
-	mcp *mcp.Server
+	cfg    Config
+	logger *slog.Logger
+	mcp    *mcp.Server
 
 	handlesMu sync.Mutex
 	handles   map[string]*browserHandle
@@ -111,13 +124,34 @@ func New(cfg Config) (*Server, error) {
 	if cfg.DefaultUserAgent == "" {
 		cfg.DefaultUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 (Riptide; +https://github.com/ghchinoy/riptide)"
 	}
+	if cfg.DefaultTransport == "" {
+		cfg.DefaultTransport = TransportStdio
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = NewStdioLogger(os.Stderr)
+	}
+
+	mcpServer := mcp.NewServer(&mcp.Implementation{
+		Name:    "riptide",
+		Version: cfg.Version,
+	}, &mcp.ServerOptions{
+		Logger: telemetry.StatelessServerLogger(logger),
+	})
+
+	middlewares := []mcp.Middleware{
+		defaultContextMiddleware(cfg.DefaultTransport),
+		telemetry.MCPTelemetryMiddleware(logger),
+	}
+	if cfg.Hooks.MCPMiddleware != nil {
+		middlewares = append(middlewares, cfg.Hooks.MCPMiddleware)
+	}
+	mcpServer.AddReceivingMiddleware(middlewares...)
 
 	s := &Server{
-		cfg: cfg,
-		mcp: mcp.NewServer(&mcp.Implementation{
-			Name:    "riptide",
-			Version: cfg.Version,
-		}, nil),
+		cfg:     cfg,
+		logger:  logger,
+		mcp:     mcpServer,
 		handles: make(map[string]*browserHandle),
 	}
 

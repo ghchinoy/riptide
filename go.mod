@@ -11,6 +11,7 @@ require (
 	github.com/cucumber/gherkin/go/v43 v43.1.2
 	github.com/cucumber/messages/go/v35 v35.0.0
 	github.com/cucumber/tag-expressions/go/v11 v11.2.0
+	github.com/ghchinoy/mcpkit v0.3.2
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-chi/cors v1.2.2
 	github.com/go-json-experiment/json v1.27.2

@@ -17,6 +17,7 @@ package cmd
 import (
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -52,6 +53,8 @@ All diagnostic logs are redirected to stderr so stdout remains clean JSON-RPC.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		// MCP stdio owns stdout exclusively for JSON-RPC frames.
 		log.SetOutput(os.Stderr)
+		logger := mcpserver.NewStdioLogger(os.Stderr)
+		slog.SetDefault(logger)
 
 		modeStr, _ := cmd.Flags().GetString("mode")
 		mode, err := mcpserver.ParseMode(modeStr)
@@ -72,6 +75,8 @@ All diagnostic logs are redirected to stderr so stdout remains clean JSON-RPC.`,
 			GoogleLocation:   viper.GetString("google.location"),
 			DefaultModel:     viper.GetString("model.name"),
 			DefaultUserAgent: ua,
+			Logger:           logger,
+			DefaultTransport: mcpserver.TransportStdio,
 		})
 		if err != nil {
 			return fmt.Errorf("initialize MCP server: %w", err)
