@@ -8,6 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Productionized MCP Server with `mcpkit` (`riptide-9w9`):**
+  - Adopted `github.com/ghchinoy/mcpkit` (`v0.3.2`) with stderr-safe `telemetry.MCPTelemetryMiddleware` and `ServerHooks`, preserving clean stdout JSON-RPC hygiene (`riptide-9w9.1`, `riptide-9w9.5`).
+  - Embedded Riptide Agent Skills and exposed them via `mcpkit/skills` (SEP-2640) with SHA-256 digests, pagination, and `skill://` resource conformance tests (`riptide-9w9.2`, `riptide-9w9.6`).
+  - Added dual-transport HTTP MCP mode (`riptide mcp --http`) via `mcpkit/transport` and `mcpkit/netsec` with SSE fallback, rate limiting, body caps, and Mode B handle guardrails (`riptide-9w9.3`, `riptide-9w9.7`).
+  - Added optional OAuth scope-based tool authorization via `mcpkit/authutil.RequireScope` and `TokenVerifier` (`riptide-9w9.4`).
+- **Safety Best Practices & Programmatic CAPTCHA Detection (`riptide-69z`, `riptide-dc9`):**
+  - Added repeatable `--block-domain` flag (`riptide run` & `riptide test`) and `session.block_domains` config intercepting `navigate` and `go_forward` (via CDP `Page.getNavigationHistory`) with exact, `*.sub.example.com`, and `.example.com` matching (`riptide-69z.5`).
+  - Added programmatic CAPTCHA DOM detector (`pkg/computer/captcha.go`) for reCAPTCHA/hCaptcha/Turnstile iframes & widgets, `[data-sitekey]`, robot checkboxes, and unusual-traffic interstitials with fail-closed `EventSafety`/`SafetyHandler` intervention (`riptide-dc9`).
+  - Hardened managed Chrome allocator (`managedChromeExecAllocatorOptions`) with `--disable-extensions`, `--disable-background-networking`, `--disable-default-apps`, `--disable-sync`, inline `NoSandbox` rationale, and `README.md` *Deployment & Security* guidance (`riptide-69z.2`).
+  - Added non-blocking warn-only `AuditPrompt()` telemetry (`pkg/computer/prompt_audit.go`) and documented the input sanitization assessment in `docs/safety_best_practices_analysis.md` (`riptide-69z.6`).
+  - Added 7 dedicated `/safety/*` HTML fixtures (`internal/testfixtures/safety.go`, mounted in `cmd/testserver`) and published empirical `gemini-helium` `safety_decision` coverage in `docs/validation/safety_decision_coverage.md` (`riptide-69z.3`).
+- **MCP & Desktop Driver Ergonomics (`riptide-97u`):**
+  - Added fail-fast macOS TCC `permissions_status` pre-flight gate in `MCPDriver` (`riptide-97u.12`), desktop-specific system instruction, and `EventError` propagation on desktop driver connect/observe failures.
+  - Added compact Mode B snapshots (`webmcp_tools_mode`) and documented `browser_act` action schemas (`riptide-97u.10`), plus `agy` MCP install helpers (`make mcp-install-agy`) and CLI-to-MCP recipes (`riptide-97u.8`).
+
+### Fixed
+
+- **Shadow DOM Layout Piercing (`riptide-97u.11`):** Pierced open Shadow DOM trees in `get_page_layout` (`pkg/computer`).
+- **Code Health & Dependency Hygiene (`riptide-qqw.23`):** Resolved all 42 `golangci-lint` findings (32 `errcheck`, 10 `staticcheck`), bumped `chromedp` (`v0.24.8 → v0.25.0`), `cdproto` (`v0.162.4 → v0.162.8`), and `vite` (`8.4.4 → 8.4.6`), set `frontend/package.json` `"private": true`, and updated `.gitignore` for `sessions/` and generated suite outputs.
+
+### Changed
+
+- **Release & Docs Cleanup:** Migrated `.goreleaser.yml` Homebrew cask hook from `post.install` to `post.install_steps` and consolidated superseded desktop plan notes into `docs/mcp_and_driver_adr.md` (`riptide-97u.7`).
+
 ## [0.4.0] - 2026-12-21
 
 _Introduces the built-in `riptide mcp` stdio server (Mode A orchestration + Mode B stateful browser/WebMCP driver) and a pluggable `pkg/computer.Driver` architecture supporting desktop applications via `genai.EnvironmentDesktop` (`--driver chrome|cua|macos|mcp`)._

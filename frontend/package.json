@@ -1,5 +1,6 @@
 {
   "name": "frontend",
+  "private": true,
   "version": "1.0.0",
   "description": "Riptide Session Viewer web UI built with Lit 3 and Lustrous Design System",
   "type": "module",
@@ -24,7 +25,7 @@
   "devDependencies": {
     "happy-dom": "^21.0.4",
     "typescript": "^7.1.2",
-    "vite": "^8.4.4",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   }
 }

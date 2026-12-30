@@ -162,7 +162,7 @@ func ParseSessionLog(path string) (*SessionResult, error) {
 		// Accumulate model response time from log messages.
 		if m := modelTimeRe.FindStringSubmatch(line); len(m) == 3 {
 			var val float64
-			fmt.Sscanf(m[1], "%f", &val)
+			_, _ = fmt.Sscanf(m[1], "%f", &val)
 			switch m[2] {
 			case "ms":
 				res.ModelSeconds += val / 1000
@@ -178,7 +178,7 @@ func ParseSessionLog(path string) (*SessionResult, error) {
 		}
 		if m := turnRe.FindStringSubmatch(line); len(m) > 1 {
 			var n int
-			fmt.Sscanf(m[1], "%d", &n)
+			_, _ = fmt.Sscanf(m[1], "%d", &n)
 			if n > maxTurn {
 				maxTurn = n
 			}
@@ -199,11 +199,11 @@ func ParseSessionLog(path string) (*SessionResult, error) {
 		}
 		if m := tokensRe.FindStringSubmatch(line); len(m) == 6 {
 			var p, c, th, tot, ca int
-			fmt.Sscanf(m[1], "%d", &p)
-			fmt.Sscanf(m[2], "%d", &c)
-			fmt.Sscanf(m[3], "%d", &th)
-			fmt.Sscanf(m[4], "%d", &tot)
-			fmt.Sscanf(m[5], "%d", &ca)
+			_, _ = fmt.Sscanf(m[1], "%d", &p)
+			_, _ = fmt.Sscanf(m[2], "%d", &c)
+			_, _ = fmt.Sscanf(m[3], "%d", &th)
+			_, _ = fmt.Sscanf(m[4], "%d", &tot)
+			_, _ = fmt.Sscanf(m[5], "%d", &ca)
 			res.PromptTokens += p
 			res.CandidateTokens += c
 			res.ThoughtTokens += th

@@ -93,13 +93,9 @@ func TestNewDomainBlocklist_Validation(t *testing.T) {
 }
 
 func TestExecute_DomainBlocklistInterception(t *testing.T) {
-	if testing.Short() {
-		// Still run — matches executor_test.go / secrets_test.go offline Chrome pattern.
-	}
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprintf(w, "<html><body><h1>Page %s</h1></body></html>", r.URL.Path)
+		_, _ = fmt.Fprintf(w, "<html><body><h1>Page %s</h1></body></html>", r.URL.Path)
 	}))
 	defer srv.Close()
 

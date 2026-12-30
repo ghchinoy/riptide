@@ -51,7 +51,7 @@ func TestInvariantMonitor_PureGoEventsAndReport(t *testing.T) {
 		Args: []*runtime.RemoteObject{{Type: runtime.RemoteObjectTypeString, Value: []byte(`"benign warning"`)}},
 	})
 
-	if v := m.CheckTurn(nil, 1); len(v) != 0 {
+	if v := m.CheckTurn(context.Background(), 1); len(v) != 0 {
 		t.Fatalf("turn 1 unexpected violations: %+v", v)
 	}
 
@@ -76,7 +76,7 @@ func TestInvariantMonitor_PureGoEventsAndReport(t *testing.T) {
 		},
 	})
 
-	v2 := m.CheckTurn(nil, 2)
+	v2 := m.CheckTurn(context.Background(), 2)
 	if len(v2) != 2 {
 		t.Fatalf("turn 2 violations = %d (%+v), want 2", len(v2), v2)
 	}
@@ -91,7 +91,7 @@ func TestInvariantMonitor_PureGoEventsAndReport(t *testing.T) {
 	}
 
 	// Turn 3 has no new events.
-	if v3 := m.CheckTurn(nil, 3); len(v3) != 0 {
+	if v3 := m.CheckTurn(context.Background(), 3); len(v3) != 0 {
 		t.Fatalf("turn 3 unexpected violations: %+v", v3)
 	}
 
@@ -135,7 +135,7 @@ func TestInvariantMonitor_TogglesDisabled(t *testing.T) {
 		Args: []*runtime.RemoteObject{{Type: runtime.RemoteObjectTypeString, Value: []byte(`"err"`)}},
 	})
 
-	if v := m.CheckTurn(nil, 1); len(v) != 0 {
+	if v := m.CheckTurn(context.Background(), 1); len(v) != 0 {
 		t.Fatalf("expected no violations when toggles disabled, got %+v", v)
 	}
 	if rep := m.Finalize(); !rep.Passed {
@@ -173,7 +173,7 @@ func TestInvariantMonitor_SecretLeakDetectionNeverStoresRawSecrets(t *testing.T)
 		},
 	})
 
-	v := m.CheckTurn(nil, 1)
+	v := m.CheckTurn(context.Background(), 1)
 	if len(v) < 3 {
 		t.Fatalf("expected >= 3 violations (exception + console leak + exception leak + dom leak), got %d: %+v", len(v), v)
 	}
@@ -233,14 +233,14 @@ func TestInvariantMonitor_TemporalPredicates(t *testing.T) {
 			return r.ok, r.err
 		}
 
-		if v := m.CheckTurn(nil, 1); len(v) != 0 {
+		if v := m.CheckTurn(context.Background(), 1); len(v) != 0 {
 			t.Fatalf("turn 1 unexpected violation: %+v", v)
 		}
-		v2 := m.CheckTurn(nil, 2)
+		v2 := m.CheckTurn(context.Background(), 2)
 		if len(v2) != 1 || v2[0].Kind != InvariantPredicateAlways || v2[0].Name != "non_negative_assets" || v2[0].Turn != 2 {
 			t.Fatalf("turn 2 violation mismatch: %+v", v2)
 		}
-		v3 := m.CheckTurn(nil, 3)
+		v3 := m.CheckTurn(context.Background(), 3)
 		if len(v3) != 1 || v3[0].Kind != InvariantPredicateAlways || !strings.Contains(v3[0].Message, "ReferenceError") {
 			t.Fatalf("turn 3 violation mismatch: %+v", v3)
 		}
@@ -272,14 +272,14 @@ func TestInvariantMonitor_TemporalPredicates(t *testing.T) {
 			}
 		}
 
-		if v := m.CheckTurn(nil, 1); len(v) != 0 {
+		if v := m.CheckTurn(context.Background(), 1); len(v) != 0 {
 			t.Fatalf("turn 1 should not expire yet: %+v", v)
 		}
-		if v := m.CheckTurn(nil, 2); len(v) != 0 {
+		if v := m.CheckTurn(context.Background(), 2); len(v) != 0 {
 			t.Fatalf("turn 2 satisfied should have no violations: %+v", v)
 		}
 		// Turn 3 must not re-evaluate once satisfied.
-		if v := m.CheckTurn(nil, 3); len(v) != 0 {
+		if v := m.CheckTurn(context.Background(), 3); len(v) != 0 {
 			t.Fatalf("turn 3 should have no violations: %+v", v)
 		}
 		if rep := m.Finalize(); !rep.Passed {
@@ -298,15 +298,15 @@ func TestInvariantMonitor_TemporalPredicates(t *testing.T) {
 			return false, nil
 		}
 
-		if v := m.CheckTurn(nil, 1); len(v) != 0 {
+		if v := m.CheckTurn(context.Background(), 1); len(v) != 0 {
 			t.Fatalf("turn 1 should not expire yet: %+v", v)
 		}
-		v2 := m.CheckTurn(nil, 2)
+		v2 := m.CheckTurn(context.Background(), 2)
 		if len(v2) != 1 || v2[0].Kind != InvariantPredicateEventually || v2[0].Turn != 2 {
 			t.Fatalf("turn 2 expected expiry violation, got %+v", v2)
 		}
 		// Turn 3 and Finalize must not emit duplicate expiry violations.
-		if v3 := m.CheckTurn(nil, 3); len(v3) != 0 {
+		if v3 := m.CheckTurn(context.Background(), 3); len(v3) != 0 {
 			t.Fatalf("turn 3 should not duplicate expiry violation: %+v", v3)
 		}
 		rep := m.Finalize()
@@ -327,7 +327,7 @@ func TestInvariantMonitor_TemporalPredicates(t *testing.T) {
 			return false, nil
 		}
 
-		if v := m.CheckTurn(nil, 1); len(v) != 0 {
+		if v := m.CheckTurn(context.Background(), 1); len(v) != 0 {
 			t.Fatalf("turn 1 unexpected violation: %+v", v)
 		}
 		rep := m.Finalize()
@@ -367,7 +367,7 @@ func TestInvariantMonitor_ConcurrentEventsRace(t *testing.T) {
 		}(g)
 	}
 	for turn := 1; turn <= 10; turn++ {
-		_ = m.CheckTurn(nil, turn)
+		_ = m.CheckTurn(context.Background(), turn)
 	}
 	wg.Wait()
 

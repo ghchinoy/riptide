@@ -307,9 +307,9 @@ func generateBenchmarkReport(prompt string, maxTurns int, runResults []Benchmark
 	var sb strings.Builder
 
 	sb.WriteString("# Riptide Model & Thinking Config Benchmark Report\n\n")
-	sb.WriteString(fmt.Sprintf("**Date:** %s  \n", time.Now().Format("2006-01-02 15:04:05")))
-	sb.WriteString(fmt.Sprintf("**Task Prompt:** %q  \n", prompt))
-	sb.WriteString(fmt.Sprintf("**Max Turns:** %d  \n\n", maxTurns))
+	fmt.Fprintf(&sb, "**Date:** %s  \n", time.Now().Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&sb, "**Task Prompt:** %q  \n", prompt)
+	fmt.Fprintf(&sb, "**Max Turns:** %d  \n\n", maxTurns)
 
 	sb.WriteString("## Matrix Summary\n\n")
 	sb.WriteString("| Model | Thinking Config | Outcome | Turns | Wall (s) | Model (s) | Avg Turn (s) | Thought Tokens | Total Tokens |\n")
@@ -321,8 +321,8 @@ func generateBenchmarkReport(prompt string, maxTurns int, runResults []Benchmark
 			cfg = fmt.Sprintf("Budget=%d", r.Item.ThinkingBudget)
 		}
 
-		sb.WriteString(fmt.Sprintf("| `%s` | `%s` | `%s` | %d | %.2f | %.2f | %.2f | %d | %d |\n",
-			r.Item.Model, cfg, r.Outcome, r.Turns, r.WallSeconds, r.ModelSeconds, r.AvgTurnLatency, r.ThoughtTokens, r.TotalTokens))
+		fmt.Fprintf(&sb, "| `%s` | `%s` | `%s` | %d | %.2f | %.2f | %.2f | %d | %d |\n",
+			r.Item.Model, cfg, r.Outcome, r.Turns, r.WallSeconds, r.ModelSeconds, r.AvgTurnLatency, r.ThoughtTokens, r.TotalTokens)
 	}
 
 	sb.WriteString("\n## Model Averages\n\n")
@@ -363,8 +363,8 @@ func generateBenchmarkReport(prompt string, maxTurns int, runResults []Benchmark
 		if st.turns > 0 {
 			avgTurn = st.wallSec / float64(st.turns)
 		}
-		sb.WriteString(fmt.Sprintf("| `%s` | %d | %.2f | %.2f | %.2f | %d | %d |\n",
-			m, st.runs, st.wallSec/float64(st.runs), st.modelSec/float64(st.runs), avgTurn, st.thoughtTok/st.runs, st.totalTok/st.runs))
+		fmt.Fprintf(&sb, "| `%s` | %d | %.2f | %.2f | %.2f | %d | %d |\n",
+			m, st.runs, st.wallSec/float64(st.runs), st.modelSec/float64(st.runs), avgTurn, st.thoughtTok/st.runs, st.totalTok/st.runs)
 	}
 
 	sb.WriteString("\n## Recommendations\n\n")

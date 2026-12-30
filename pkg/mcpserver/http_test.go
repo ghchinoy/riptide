@@ -55,7 +55,7 @@ func TestHTTPHandler_HealthzAndStreamableMCP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /healthz failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /healthz status = %d, want 200", resp.StatusCode)
 	}
@@ -75,7 +75,7 @@ func TestHTTPHandler_HealthzAndStreamableMCP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StreamableClientTransport connect failed: %v", err)
 	}
-	defer cs.Close()
+	defer func() { _ = cs.Close() }()
 
 	tools := toolNames(t, cs)
 	if len(tools) != 5 {
@@ -124,7 +124,7 @@ func TestHTTPHandler_LegacySSEFallbackRouting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /sse failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /sse status = %d, want 200", resp.StatusCode)
@@ -377,7 +377,7 @@ func TestHTTPHandler_CancellationPropagation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StreamableClientTransport connect failed: %v", err)
 	}
-	defer cs.Close()
+	defer func() { _ = cs.Close() }()
 
 	reqCtx, cancelReq := context.WithCancel(context.Background())
 	callDone := make(chan error, 1)

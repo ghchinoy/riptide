@@ -115,8 +115,11 @@ func TestMCPDriver_RiptideMacOSProfile(t *testing.T) {
 
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()
-	srvDone := make(chan error, 1)
-	go func() { srvDone <- mockSrv.Run(ctx, st) }()
+	srvDone := make(chan struct{})
+	go func() {
+		_ = mockSrv.Run(ctx, st)
+		close(srvDone)
+	}()
 
 	secrets, err := NewSecretStore(map[string]string{"KEY": "secret-macos-42"})
 	if err != nil {
@@ -232,8 +235,11 @@ func TestMCPDriver_CUADriverProfileAutoDetect(t *testing.T) {
 
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()
-	srvDone := make(chan error, 1)
-	go func() { srvDone <- mockSrv.Run(ctx, st) }()
+	srvDone := make(chan struct{})
+	go func() {
+		_ = mockSrv.Run(ctx, st)
+		close(srvDone)
+	}()
 
 	// Use Kind=DriverMCP with empty Profile to verify auto-detection of ProfileCUADriver.
 	drv, err := NewMCPDriver(ctx, MCPDriverConfig{
@@ -334,8 +340,11 @@ func TestMCPDriver_PreflightFailsFastOnMissingTCC(t *testing.T) {
 
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()
-	srvDone := make(chan error, 1)
-	go func() { srvDone <- mockSrv.Run(ctx, st) }()
+	srvDone := make(chan struct{})
+	go func() {
+		_ = mockSrv.Run(ctx, st)
+		close(srvDone)
+	}()
 	t.Cleanup(func() { <-srvDone })
 
 	_, err := NewMCPDriver(ctx, MCPDriverConfig{

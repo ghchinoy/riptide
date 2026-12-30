@@ -113,7 +113,7 @@ func TestScrollMagnitude(t *testing.T) {
 	defer cancel()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `<html><body style="height:5000px">scroll test</body></html>`)
+		_, _ = fmt.Fprint(w, `<html><body style="height:5000px">scroll test</body></html>`)
 	}))
 	defer ts.Close()
 
@@ -141,7 +141,7 @@ func TestScrollMagnitude(t *testing.T) {
 // a real headless browser to ensure they don't crash or misbehave.
 func TestGemini35Tools_Integration(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `
+		_, _ = fmt.Fprint(w, `
 <html><body>
   <button id="btn" style="position:absolute;top:50px;left:50px;width:100px;height:40px">Click</button>
   <input id="inp" style="position:absolute;top:150px;left:50px" value="hello">

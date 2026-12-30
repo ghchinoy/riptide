@@ -42,9 +42,10 @@ func connectInMemory(t *testing.T, cfg Config) (*Server, *mcp.ClientSession) {
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()
 
-	serverDone := make(chan error, 1)
+	serverDone := make(chan struct{})
 	go func() {
-		serverDone <- srv.MCPServer().Run(ctx, st)
+		_ = srv.MCPServer().Run(ctx, st)
+		close(serverDone)
 	}()
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)

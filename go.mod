@@ -6,8 +6,8 @@ require (
 	github.com/charmbracelet/bubbles v1.0.1
 	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/lipgloss v1.1.1
-	github.com/chromedp/cdproto v0.162.4
-	github.com/chromedp/chromedp v0.24.8
+	github.com/chromedp/cdproto v0.162.8
+	github.com/chromedp/chromedp v0.25.0
 	github.com/cucumber/gherkin/go/v43 v43.1.2
 	github.com/cucumber/messages/go/v35 v35.0.0
 	github.com/cucumber/tag-expressions/go/v11 v11.2.0

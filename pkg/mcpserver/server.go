@@ -149,6 +149,7 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	caps := &mcp.ServerCapabilities{
+		//nolint:staticcheck // Intentional: retain MCP logging capability during SEP-2577 deprecation window for client compatibility.
 		Logging: &mcp.LoggingCapabilities{},
 	}
 	var skillsFS fs.FS

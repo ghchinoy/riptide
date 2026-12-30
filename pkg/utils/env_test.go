@@ -39,14 +39,14 @@ EMPTY=
 	}
 
 	// Make sure keys are unset
-	os.Unsetenv("KEY1")
-	os.Unsetenv("KEY2")
-	os.Unsetenv("KEY3")
-	os.Unsetenv("KEY4")
-	os.Unsetenv("PRE_EXISTING")
+	_ = os.Unsetenv("KEY1")
+	_ = os.Unsetenv("KEY2")
+	_ = os.Unsetenv("KEY3")
+	_ = os.Unsetenv("KEY4")
+	_ = os.Unsetenv("PRE_EXISTING")
 
 	// Set a pre-existing env var
-	os.Setenv("PRE_EXISTING", "original")
+	t.Setenv("PRE_EXISTING", "original")
 
 	// Test non-existent file
 	err := LoadEnv(filepath.Join(tempDir, "does-not-exist.env"))
@@ -56,9 +56,16 @@ EMPTY=
 
 	// Write PRE_EXISTING to the env file as well to test it's not overwritten
 	appendContent := "\nPRE_EXISTING=new_value\n"
-	f, _ := os.OpenFile(envPath, os.O_APPEND|os.O_WRONLY, 0644)
-	f.WriteString(appendContent)
-	f.Close()
+	f, err := os.OpenFile(envPath, os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		t.Fatalf("failed to open test env file: %v", err)
+	}
+	if _, err := f.WriteString(appendContent); err != nil {
+		t.Fatalf("failed to append to test env file: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("failed to close test env file: %v", err)
+	}
 
 	// Load the env file
 	err = LoadEnv(envPath)
@@ -88,23 +95,27 @@ func TestLoadConfig(t *testing.T) {
 
 	// Create XDG_CONFIG_HOME
 	xdgDir := filepath.Join(tempDir, "config")
-	os.MkdirAll(filepath.Join(xdgDir, "riptide"), 0755)
+	if err := os.MkdirAll(filepath.Join(xdgDir, "riptide"), 0755); err != nil {
+		t.Fatalf("failed to create xdg dir: %v", err)
+	}
 	xdgEnv := filepath.Join(xdgDir, "riptide", ".env")
-	os.WriteFile(xdgEnv, []byte("XDG_KEY=xdg_val\n"), 0644)
+	if err := os.WriteFile(xdgEnv, []byte("XDG_KEY=xdg_val\n"), 0644); err != nil {
+		t.Fatalf("failed to write xdg env: %v", err)
+	}
 
 	// Create local .env
 	cwd, _ := os.Getwd()
 	localEnv := filepath.Join(cwd, ".env")
 	// Make sure we clean up if we write to it
-	defer os.Remove(localEnv)
-	os.WriteFile(localEnv, []byte("LOCAL_KEY=local_val\n"), 0644)
+	defer func() { _ = os.Remove(localEnv) }()
+	if err := os.WriteFile(localEnv, []byte("LOCAL_KEY=local_val\n"), 0644); err != nil {
+		t.Fatalf("failed to write local env: %v", err)
+	}
 
-	os.Unsetenv("LOCAL_KEY")
-	os.Unsetenv("XDG_KEY")
+	_ = os.Unsetenv("LOCAL_KEY")
+	_ = os.Unsetenv("XDG_KEY")
 
-	origXDG := os.Getenv("XDG_CONFIG_HOME")
-	defer os.Setenv("XDG_CONFIG_HOME", origXDG)
-	os.Setenv("XDG_CONFIG_HOME", xdgDir)
+	t.Setenv("XDG_CONFIG_HOME", xdgDir)
 
 	LoadConfig()
 

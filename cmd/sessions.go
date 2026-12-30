@@ -265,7 +265,7 @@ func parseSession(id, logPath string) (*sessionRecord, error) {
 				turns = append(turns, *cur)
 			}
 			var idx int
-			fmt.Sscanf(m[1], "%d", &idx)
+			_, _ = fmt.Sscanf(m[1], "%d", &idx)
 			cur = &turnRecord{
 				Index:      idx,
 				Thinking:   []string{},

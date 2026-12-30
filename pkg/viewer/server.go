@@ -778,7 +778,7 @@ func (s *Server) upgradeAndRegisterWs(w http.ResponseWriter, r *http.Request, ch
 	go func() {
 		defer func() {
 			client.hub.unregister <- client
-			client.conn.Close()
+			_ = client.conn.Close()
 		}()
 		for {
 			_, _, err := client.conn.ReadMessage()

@@ -107,7 +107,7 @@ func (s *Server) HTTPHandler(hcfg HTTPConfig) http.Handler {
 		},
 	)
 
-	var secured http.Handler = netsec.MaxBodyBytes(maxBody)(mcpMux)
+	secured := netsec.MaxBodyBytes(maxBody)(mcpMux)
 	if hcfg.TokenVerifier != nil {
 		secured = sdkauth.RequireBearerToken(hcfg.TokenVerifier, &sdkauth.RequireBearerTokenOptions{
 			ResourceMetadataURL: hcfg.ResourceMetadataURL,

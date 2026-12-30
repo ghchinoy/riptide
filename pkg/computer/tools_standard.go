@@ -354,10 +354,11 @@ func dispatchFullKeyEvent(ctx context.Context, rawKey string, eventType input.Di
 		WindowsVirtualKeyCode: vk,
 		NativeVirtualKeyCode:  vk,
 	}
-	if key == " " {
+	switch key {
+	case " ":
 		params.Text = " "
 		params.UnmodifiedText = " "
-	} else if key == "Enter" {
+	case "Enter":
 		params.Text = "\r"
 		params.UnmodifiedText = "\r"
 	}

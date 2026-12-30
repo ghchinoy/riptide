@@ -8,12 +8,16 @@ logs/*
 viewer.log
 
 # Artifacts
+sessions/
 screenshots/*
 !screenshots/.keep
 *.gif
 *.png
 *.webp
 !docs/*.webp
+suites/behavioral/results.*
+suites/webmcp-live/results.*
+suites/webmcp-live/junit.xml
 
 # Frontend
 frontend/dist/*

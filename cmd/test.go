@@ -196,7 +196,7 @@ func runTestSuite(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--tab-id and --tab-url-match require --attach <cdp-url>")
 	}
 	if attachURL != "" && flags.Changed("show-browser") {
-		fmt.Fprintf(cmd.ErrOrStderr(), "%s --show-browser is ignored when attaching to an existing browser via --attach\n", styleWarn.Render("Warning:"))
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s --show-browser is ignored when attaching to an existing browser via --attach\n", styleWarn.Render("Warning:"))
 	}
 
 	manifest, err := suite.LoadTarget(target, tagFilter)
@@ -354,16 +354,16 @@ func runTestSuite(cmd *cobra.Command, args []string) error {
 		progressOut = cmd.ErrOrStderr()
 	}
 
-	fmt.Fprintf(progressOut, "Running suite %q (%d case(s)) against Vertex AI %s/%s...\n\n",
+	_, _ = fmt.Fprintf(progressOut, "Running suite %q (%d case(s)) against Vertex AI %s/%s...\n\n",
 		manifest.Name, len(cases), project, location)
 
 	caseResults := make([]suite.CaseResult, 0, len(cases))
 	for i, mc := range cases {
 		if ctx.Err() != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), "Interrupted; stopping remaining cases.")
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Interrupted; stopping remaining cases.")
 			break
 		}
-		fmt.Fprintf(progressOut, "[%d/%d] scenario=%s model=%s thinking=%s ...\n",
+		_, _ = fmt.Fprintf(progressOut, "[%d/%d] scenario=%s model=%s thinking=%s ...\n",
 			i+1, len(cases), mc.Scenario.ID, mc.Model, mc.ThinkingLevel)
 
 		cr := executeTestCase(ctx, client, execCfg, mc)
@@ -373,12 +373,12 @@ func runTestSuite(cmd *cobra.Command, args []string) error {
 		if !cr.Passed {
 			badge = styleFail.Render("FAIL")
 		}
-		fmt.Fprintf(progressOut, "      %s | outcome=%s turns=%d wall=%.2fs tokens=%d session=%s",
+		_, _ = fmt.Fprintf(progressOut, "      %s | outcome=%s turns=%d wall=%.2fs tokens=%d session=%s",
 			badge, cr.Outcome, cr.Turns, cr.WallSeconds, cr.TotalTokens, cr.SessionID)
 		if summary := summarizeCaseFailureLine(cr); summary != "" {
-			fmt.Fprintf(progressOut, " | %s", summary)
+			_, _ = fmt.Fprintf(progressOut, " | %s", summary)
 		}
-		fmt.Fprintln(progressOut)
+		_, _ = fmt.Fprintln(progressOut)
 	}
 
 	report := &suite.SuiteReport{
@@ -393,7 +393,7 @@ func runTestSuite(cmd *cobra.Command, args []string) error {
 
 	written, writeErr := writeSuiteReports(paths, report)
 	for _, p := range written {
-		fmt.Fprintf(progressOut, "Report saved to %s\n", p)
+		_, _ = fmt.Fprintf(progressOut, "Report saved to %s\n", p)
 	}
 	if writeErr != nil {
 		return writeErr
@@ -971,10 +971,10 @@ func renderTestDryRun(
 		})
 	}
 
-	fmt.Fprintf(w, "%s %q — %d planned run(s)\n", header("Suite Dry-Run:"), manifest.Name, len(views))
-	fmt.Fprintf(w, "%-4s | %-28s | %-18s | %-18s | %-8s | %-5s | %-13s | %-6s\n",
+	_, _ = fmt.Fprintf(w, "%s %q — %d planned run(s)\n", header("Suite Dry-Run:"), manifest.Name, len(views))
+	_, _ = fmt.Fprintf(w, "%-4s | %-28s | %-18s | %-18s | %-8s | %-5s | %-13s | %-6s\n",
 		"#", "Scenario", "Tags", "Model", "Thinking", "Turns", "Invariants", "Verify")
-	fmt.Fprintln(w, separator(118))
+	_, _ = fmt.Fprintln(w, separator(118))
 	for _, v := range views {
 		tagsStr := "-"
 		if len(v.Tags) > 0 {
@@ -984,7 +984,7 @@ func renderTestDryRun(
 		if v.VerifySteps > 0 {
 			verifyStr = fmt.Sprintf("%d Then", v.VerifySteps)
 		}
-		fmt.Fprintf(w, "%-4d | %-28s | %-18s | %-18s | %-8s | %-5d | %-13s | %-6s\n",
+		_, _ = fmt.Fprintf(w, "%-4d | %-28s | %-18s | %-18s | %-8s | %-5d | %-13s | %-6s\n",
 			v.Index,
 			truncateDisplay(v.ScenarioID, 28),
 			truncateDisplay(tagsStr, 18),
@@ -1006,18 +1006,18 @@ func renderTestSummary(w io.Writer, report *suite.SuiteReport, useJSON bool) err
 		return suite.WriteJSONReport(w, report)
 	}
 
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, separator(96))
+	_, _ = fmt.Fprintln(w)
+	_, _ = fmt.Fprintln(w, separator(96))
 	verdictBadge := stylePass.Render("PASS")
 	if report.Failed > 0 {
 		verdictBadge = styleFail.Render("FAIL")
 	}
-	fmt.Fprintf(w, "%s %q — %s (%d/%d passed, %d failed)\n",
+	_, _ = fmt.Fprintf(w, "%s %q — %s (%d/%d passed, %d failed)\n",
 		header("Suite Result:"), report.SuiteName, verdictBadge, report.Passed, report.Total, report.Failed)
-	fmt.Fprintln(w, separator(96))
-	fmt.Fprintf(w, "%-28s | %-18s | %-8s | %-7s | %-14s | %-5s | %-7s | %s\n",
+	_, _ = fmt.Fprintln(w, separator(96))
+	_, _ = fmt.Fprintf(w, "%-28s | %-18s | %-8s | %-7s | %-14s | %-5s | %-7s | %s\n",
 		"Scenario", "Model", "Thinking", "Verdict", "Outcome", "Turns", "Wall(s)", "Notes")
-	fmt.Fprintln(w, separator(96))
+	_, _ = fmt.Fprintln(w, separator(96))
 	for _, r := range report.Results {
 		verdict := stylePass.Render("PASS")
 		if !r.Passed {
@@ -1027,7 +1027,7 @@ func renderTestSummary(w io.Writer, report *suite.SuiteReport, useJSON bool) err
 		if notes == "" {
 			notes = "-"
 		}
-		fmt.Fprintf(w, "%-28s | %-18s | %-8s | %-7s | %-14s | %-5d | %-7.2f | %s\n",
+		_, _ = fmt.Fprintf(w, "%-28s | %-18s | %-8s | %-7s | %-14s | %-5d | %-7.2f | %s\n",
 			truncateDisplay(r.ScenarioID, 28),
 			truncateDisplay(r.Model, 18),
 			r.ThinkingLevel,
@@ -1038,7 +1038,7 @@ func renderTestSummary(w io.Writer, report *suite.SuiteReport, useJSON bool) err
 			notes,
 		)
 	}
-	fmt.Fprintln(w, separator(96))
+	_, _ = fmt.Fprintln(w, separator(96))
 	return nil
 }
 

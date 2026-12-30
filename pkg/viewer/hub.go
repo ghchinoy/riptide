@@ -121,7 +121,7 @@ func (h *Hub) Run() {
 func (c *Client) writePump() {
 	defer func() {
 		c.hub.unregister <- c
-		c.conn.Close()
+		_ = c.conn.Close()
 	}()
 	for {
 		message, ok := <-c.send
