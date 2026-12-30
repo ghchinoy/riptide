@@ -1,6 +1,10 @@
 ---
 name: riptide-browser-driver
 description: Drive live Chrome tabs turn-by-turn with Riptide Mode B MCP tools (browser_open, browser_observe, browser_act, browser_close) using expected_capture_id staleness guards, compact webmcp_tools_mode snapshots, Shadow DOM piercing, and safe secret injection.
+license: Apache-2.0
+metadata:
+  author: ghchinoy
+  version: "1.0.0"
 ---
 
 # Riptide Mode B Stateful Browser Driver

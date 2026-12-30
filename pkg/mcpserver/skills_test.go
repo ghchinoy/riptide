@@ -25,7 +25,9 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -297,5 +299,33 @@ func TestSEP2640_StdioSubprocessConformance(t *testing.T) {
 	_ = stdinPipe.Close()
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("riptide mcp exited with error: %v\nstderr:\n%s", err, stderr.String())
+	}
+}
+
+func TestEmbeddedSkills_MatchAgentPluginBundle(t *testing.T) {
+	pluginSkillsDir := filepath.Join("..", "..", "plugins", "riptide", "skills")
+	entries, err := os.ReadDir(pluginSkillsDir)
+	if err != nil {
+		t.Fatalf("ReadDir(%q) failed: %v", pluginSkillsDir, err)
+	}
+	if len(entries) != 4 {
+		t.Fatalf("expected 4 plugin skills in %q, got %d", pluginSkillsDir, len(entries))
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		pluginBytes, err := os.ReadFile(filepath.Join(pluginSkillsDir, name, "SKILL.md"))
+		if err != nil {
+			t.Fatalf("read plugin SKILL.md for %q: %v", name, err)
+		}
+		embeddedBytes, err := fs.ReadFile(EmbeddedSkillsFS(), "skills/"+name+"/SKILL.md")
+		if err != nil {
+			t.Fatalf("read embedded SKILL.md for %q: %v", name, err)
+		}
+		if !bytes.Equal(pluginBytes, embeddedBytes) {
+			t.Errorf("skill %q drifted between plugins/riptide/skills and pkg/mcpserver/skills", name)
+		}
 	}
 }
