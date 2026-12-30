@@ -1,0 +1,19 @@
+{
+  "name": "riptide",
+  "metadata": {
+    "pluginRoot": "./plugins"
+  },
+  "plugins": [
+    {
+      "name": "riptide",
+      "source": "./plugins/riptide",
+      "description": "Riptide browser and desktop agent harness plugin: stdio/HTTP MCP server (riptide mcp) and Agent Skills for WebMCP hybrid testing, Gherkin BDD 3-layer verification, Mode B browser driving, and macOS desktop automation.",
+      "skills": [
+        "./plugins/riptide/skills/riptide-webmcp",
+        "./plugins/riptide/skills/riptide-gherkin-bdd",
+        "./plugins/riptide/skills/riptide-browser-driver",
+        "./plugins/riptide/skills/riptide-desktop-automation"
+      ]
+    }
+  ]
+}

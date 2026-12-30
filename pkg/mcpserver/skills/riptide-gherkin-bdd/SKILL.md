@@ -1,6 +1,10 @@
 ---
 name: riptide-gherkin-bdd
 description: Execute Gherkin .feature behavioral scenarios through Riptide MCP (riptide_run) with the 3-layer verification oracle (continuous CDP invariants, deterministic action trace, and structured Then verdicts) and triage results with riptide_session_get.
+license: Apache-2.0
+metadata:
+  author: ghchinoy
+  version: "1.0.0"
 ---
 
 # Riptide Gherkin BDD Behavioral Testing
@@ -26,6 +30,7 @@ Call `riptide_run` with an absolute path to the `.feature` file (important when 
 - `invariants`: Defaults to `true` for `.feature` runs (Layer 1 continuous CDP checks for uncaught JS exceptions, console errors, and secret leaks).
 - `verify`: Defaults to `true` (Layer 3 zero-tool structured `Then` verification returning `pass`, `fail`, or `unverifiable` per `Then` step).
 - `video` / `gif`: Set `true` to record `sessions/<id>/session.mp4` (CDP screencast) or `session.gif`.
+- `async`: Set `true` on long 20–30+ turn runs to return `session_id` immediately with `status: "running"` and poll `riptide_session_get` until completion.
 
 ## Triaging Recorded Runs
 

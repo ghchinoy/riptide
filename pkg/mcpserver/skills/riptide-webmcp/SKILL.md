@@ -1,6 +1,10 @@
 ---
 name: riptide-webmcp
 description: Discover and invoke Chrome 159+ WebMCP page tools (document.modelContext) safely via Riptide MCP, enforcing consequentialHint fail-closed approval, untrustedContentHint prompt-injection defense, and BYOK {{secret:NAME}} redaction.
+license: Apache-2.0
+metadata:
+  author: ghchinoy
+  version: "1.0.0"
 ---
 
 # Riptide WebMCP Hybrid Testing & Tool Execution

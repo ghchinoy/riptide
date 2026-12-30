@@ -188,7 +188,7 @@ GOOGLE_CLOUD_LOCATION = "global"
 | `riptide_session_get` | Yes | `session_id`, `include_logs` | Parsed turns, token/latency telemetry, WebMCP events, alerts, and `verification.json` 3-layer verdicts |
 | `riptide_webmcp_list` | Yes | `url` *or* `attach_url` (`tab_id`, `tab_url_match`), `include_debugging` | `WebMCPDiagnostics` (`document.modelContext`, `Permissions-Policy`, CDP Origin Trials) + discovered tools |
 | `riptide_webmcp_call` | No | `url` *or* `attach_url`, `tool_name`, `args`, `allow_consequential`, `include_screenshot` | Structured WebMCP execution result + post-action PNG `ImageContent` |
-| `riptide_run` | No | `prompt` *or* `feature` (`scenario`, `tags`), `model`, `max_turns`, `video`, `gif`, `invariants`, `verify`, `secret_files`, `secret_envs` | `session_id`, `session_dir`, `status`, `turns`, `has_video`/`has_gif`, and 3-layer `verification` verdict |
+| `riptide_run` | No | `prompt` *or* `feature` (`scenario`, `tags`), `model`, `max_turns`, `video`, `gif`, `invariants`, `verify`, `secret_files`, `secret_envs`, `async` | `session_id`, `session_dir`, `status` (`finished`\|`running`), `turns`, `has_video`/`has_gif`, and 3-layer `verification` verdict (emits per-turn MCP `notifications/progress` when `progressToken` is supplied) |
 
 ### Mode B — Stateful Browser & WebMCP Driver
 
@@ -284,7 +284,10 @@ Equivalent `riptide_run` MCP tool call:
 1. **Pass secrets by reference, never inline:** Use `secret_files` (`["API_KEY=/path/to/key.txt"]`) or `secret_envs` (`["API_KEY=GEMINI_API_KEY"]`) on `riptide_run` and `browser_open`, then reference `{{secret:API_KEY}}` in prompts or `browser_act` arguments. Riptide substitutes the raw value inside Chrome at the last millisecond and scrubs every byte from logs and MCP tool responses.
 2. **Consequential WebMCP tools fail closed:** Tools annotated with `consequentialHint: true` (such as `clear_board` or `delete_asset`) are rejected by default in both `riptide_webmcp_call` and `browser_act`. Pass `allow_consequential: true` only when the user explicitly approves the destructive action.
 3. **Guard against stale clicks with `expected_capture_id`:** Pass the `capture_id` returned by `browser_open` or `browser_observe` into `browser_act.expected_capture_id` so concurrent mutations reject cleanly instead of clicking moved UI elements.
-4. **Quick `stdio` smoke check:**
+4. **Long-running `riptide_run` sessions (`notifications/progress`, `async`, & timeouts):**
+   - When the MCP client sends a `progressToken`, `riptide_run` automatically emits per-turn `notifications/progress` frames (`Turn X/Y`, tool calls, verification milestones — all secret-redacted) to keep client timeouts alive.
+   - For multi-minute 20–30+ turn runs on clients with strict 60s tool timeouts, either set `MCP_SERVER_REQUEST_TIMEOUT` / `MCP_REQUEST_MAX_TOTAL_TIMEOUT` (e.g. `240000` ms) in your client's `mcp_config.json` `env`, or pass `"async": true` to `riptide_run` (returns `session_id` with `status: "running"` immediately; poll `riptide_session_get` until `run_status` transitions to `"finished"` or `"failed"`).
+5. **Quick `stdio` smoke check:**
    ```bash
    (printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke","version":"1.0"}}}\n{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n'; sleep 0.5) | riptide mcp
    ```

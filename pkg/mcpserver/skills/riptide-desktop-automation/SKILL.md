@@ -1,6 +1,10 @@
 ---
 name: riptide-desktop-automation
 description: Guide for running Riptide desktop application automation (ENVIRONMENT_DESKTOP via --driver macos or --driver cua), verifying macOS TCC Accessibility and Screen Recording permissions pre-flight, and reviewing session telemetry.
+license: Apache-2.0
+metadata:
+  author: ghchinoy
+  version: "1.0.0"
 ---
 
 # Riptide Desktop Automation & Session Telemetry
