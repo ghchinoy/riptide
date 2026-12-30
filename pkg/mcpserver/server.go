@@ -116,6 +116,13 @@ type Server struct {
 
 	handlesMu sync.Mutex
 	handles   map[string]*browserHandle
+
+	runsMu sync.Mutex
+	runs   map[string]*asyncRun
+
+	// Test seams (default to production genai.NewClient / computer.Run).
+	newGenAIClient func(context.Context, *genai.ClientConfig) (*genai.Client, error)
+	runSession     runSessionFunc
 }
 
 // New constructs a configured Riptide MCP server with Mode A and/or Mode B tools.
@@ -191,11 +198,14 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:     cfg,
-		logger:  logger,
-		mcp:     mcpServer,
-		skills:  skillsReg,
-		handles: make(map[string]*browserHandle),
+		cfg:            cfg,
+		logger:         logger,
+		mcp:            mcpServer,
+		skills:         skillsReg,
+		handles:        make(map[string]*browserHandle),
+		runs:           make(map[string]*asyncRun),
+		newGenAIClient: genai.NewClient,
+		runSession:     computer.Run,
 	}
 
 	if cfg.Mode == ModeFull || cfg.Mode == ModeOrchestrator {
@@ -223,7 +233,8 @@ func (s *Server) RunStdio(ctx context.Context) error {
 	return s.mcp.Run(ctx, &mcp.StdioTransport{})
 }
 
-// Close tears down all open Mode B browser handles cleanly.
+// Close tears down all open Mode B browser handles and cancels any in-flight
+// async riptide_run background sessions cleanly.
 func (s *Server) Close() {
 	s.handlesMu.Lock()
 	handles := make([]*browserHandle, 0, len(s.handles))
@@ -235,6 +246,18 @@ func (s *Server) Close() {
 
 	for _, h := range handles {
 		h.close()
+	}
+
+	s.runsMu.Lock()
+	runs := make([]*asyncRun, 0, len(s.runs))
+	for _, r := range s.runs {
+		runs = append(runs, r)
+	}
+	s.runsMu.Unlock()
+
+	for _, r := range runs {
+		r.cancel()
+		<-r.done
 	}
 }
 
@@ -263,6 +286,8 @@ type sessionGetOutput struct {
 	Session      viewer.Session                `json:"session"`
 	Verification *computer.SessionVerification `json:"verification,omitempty"`
 	Logs         []string                      `json:"logs,omitempty"`
+	RunStatus    string                        `json:"run_status,omitempty"`
+	Error        string                        `json:"error,omitempty"`
 }
 
 type webMCPListInput struct {
@@ -309,6 +334,7 @@ type riptideRunInput struct {
 	AllowConsequentialWebMCP bool     `json:"allow_consequential_webmcp,omitempty" jsonschema:"Allow auto-approving consequentialHint WebMCP tools (default false)"`
 	SecretFiles              []string `json:"secret_files,omitempty" jsonschema:"Session secrets loaded from disk as NAME=/path/to/file (referenced in prompt as {{secret:NAME}})"`
 	SecretEnvs               []string `json:"secret_envs,omitempty" jsonschema:"Session secrets loaded from environment variables as NAME=ENV_VAR or ENV_VAR"`
+	Async                    bool     `json:"async,omitempty" jsonschema:"Launch the session in the background and return session_id immediately with status=running (poll progress via riptide_session_get)"`
 }
 
 type riptideRunOutput struct {
@@ -406,6 +432,17 @@ func (s *Server) handleSessionGet(_ context.Context, _ *mcp.CallToolRequest, in 
 	if sv, verErr := computer.ReadSessionVerification(filepath.Join(s.cfg.SessionsDir, in.SessionID)); verErr == nil {
 		out.Verification = sv
 	}
+	s.runsMu.Lock()
+	ar := s.runs[in.SessionID]
+	s.runsMu.Unlock()
+	if ar != nil {
+		runStatus, errMsg := ar.snapshot()
+		out.RunStatus = runStatus
+		out.Error = errMsg
+		if runStatus == "running" {
+			out.Session.Status = "active"
+		}
+	}
 	return nil, out, nil
 }
 
@@ -492,7 +529,7 @@ func (s *Server) handleWebMCPCall(ctx context.Context, _ *mcp.CallToolRequest, i
 	return nil, out, nil
 }
 
-func (s *Server) handleRiptideRun(ctx context.Context, _ *mcp.CallToolRequest, in riptideRunInput) (*mcp.CallToolResult, riptideRunOutput, error) {
+func (s *Server) handleRiptideRun(ctx context.Context, req *mcp.CallToolRequest, in riptideRunInput) (*mcp.CallToolResult, riptideRunOutput, error) {
 	hasPrompt := strings.TrimSpace(in.Prompt) != ""
 	hasFeature := strings.TrimSpace(in.Feature) != ""
 	if hasPrompt == hasFeature {
@@ -546,7 +583,11 @@ func (s *Server) handleRiptideRun(ctx context.Context, _ *mcp.CallToolRequest, i
 		verifyOutcomes = selectedScenario.OutcomeSteps()
 	}
 
-	client, err := genai.NewClient(ctx, &genai.ClientConfig{
+	clientCtx := ctx
+	if in.Async {
+		clientCtx = context.Background()
+	}
+	client, err := s.newGenAIClient(clientCtx, &genai.ClientConfig{
 		Project:  s.cfg.GoogleProject,
 		Location: s.cfg.GoogleLocation,
 		Backend:  genai.BackendVertexAI,
@@ -565,12 +606,6 @@ func (s *Server) handleRiptideRun(ctx context.Context, _ *mcp.CallToolRequest, i
 	if err != nil {
 		return nil, riptideRunOutput{}, fmt.Errorf("open session log: %w", err)
 	}
-	prevLogOut := log.Writer()
-	log.SetOutput(secretStore.RedactingWriter(logFile))
-	defer func() {
-		log.SetOutput(prevLogOut)
-		_ = logFile.Close()
-	}()
 
 	modelName := in.Model
 	if modelName == "" {
@@ -594,7 +629,53 @@ func (s *Server) handleRiptideRun(ctx context.Context, _ *mcp.CallToolRequest, i
 	// Fail closed for interactive safety_decision prompts in unattended MCP runs.
 	safetyHandler := func(string) bool { return false }
 
-	runErr := computer.Run(ctx, client, s.cfg.SessionsDir, sessionID, prompt, nil, safetyHandler, opts)
+	if in.Async {
+		runCtx, cancel := context.WithCancel(context.Background())
+		ar := &asyncRun{
+			sessionID: sessionID,
+			cancel:    cancel,
+			done:      make(chan struct{}),
+			status:    "running",
+		}
+		s.runsMu.Lock()
+		s.runs[sessionID] = ar
+		s.runsMu.Unlock()
+
+		logObs := newSessionLogObserver(logFile, secretStore)
+		if logObs != nil {
+			logObs(computer.Event{Type: computer.EventLog, Message: "Prompt: " + prompt})
+		}
+
+		go func() {
+			defer func() {
+				cancel()
+				_ = logFile.Close()
+			}()
+			runErr := s.runSession(runCtx, client, s.cfg.SessionsDir, sessionID, prompt, logObs, safetyHandler, opts)
+			if errors.Is(runErr, context.Canceled) {
+				runErr = nil
+			}
+			ar.finish(runErr, secretStore)
+		}()
+
+		return nil, riptideRunOutput{
+			SessionID:  sessionID,
+			SessionDir: sessionPath,
+			Status:     "running",
+		}, nil
+	}
+
+	prevLogOut := log.Writer()
+	log.SetOutput(secretStore.RedactingWriter(logFile))
+	defer func() {
+		log.SetOutput(prevLogOut)
+		_ = logFile.Close()
+	}()
+
+	progressObs := newProgressObserver(ctx, req, in.MaxTurns, secretStore)
+	observer := combineObservers(progressObs)
+
+	runErr := s.runSession(ctx, client, s.cfg.SessionsDir, sessionID, prompt, observer, safetyHandler, opts)
 	if runErr != nil && !errors.Is(runErr, context.Canceled) {
 		return nil, riptideRunOutput{}, fmt.Errorf("session %s failed: %w", sessionID, runErr)
 	}
