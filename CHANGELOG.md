@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Shadow DOM Layout Piercing (`riptide-97u.11`):** Pierced open Shadow DOM trees in `get_page_layout` (`pkg/computer`).
-- **Code Health & Dependency Hygiene (`riptide-qqw.23`):** Resolved all 42 `golangci-lint` findings (32 `errcheck`, 10 `staticcheck`), bumped `chromedp` (`v0.24.8 → v0.25.0`), `cdproto` (`v0.162.4 → v0.162.8`), and `vite` (`8.4.4 → 8.4.6`), set `frontend/package.json` `"private": true`, and updated `.gitignore` for `sessions/` and generated suite outputs.
+- **Code Health & Dependency Hygiene (`riptide-qqw.23`):** Resolved all 42 `golangci-lint` findings (32 `errcheck`, 10 `staticcheck`), bumped `chromedp` (`v0.24.8 → v0.25.0`), `cdproto` (`v0.162.4 → v0.162.8`), `vite` (`8.4.4 → 8.4.6`), and `@ghchinoy/lustrous-lit` (`0.4.0 → 0.8.1`, passing `lustrous-reviewer` with 0 issues and shrinking JS bundle below 500 kB), set `frontend/package.json` `"private": true`, and updated `.gitignore` for `sessions/` and generated suite outputs.
 
 ### Changed
 

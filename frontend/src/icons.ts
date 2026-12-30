@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Lustrous Lit v0.4.0 tree-shakeable icon registration:
+// Lustrous Lit v0.8.1 tree-shakeable icon registration:
 // Subpath component imports register only each component's internal icons;
 // register the exact app-level icons used by the Session Viewer once here.
 import {

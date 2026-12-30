@@ -18,7 +18,7 @@
     "node": ">=22.23.4"
   },
   "dependencies": {
-    "@ghchinoy/lustrous-lit": "^0.4.0",
+    "@ghchinoy/lustrous-lit": "^0.8.1",
     "@vaadin/router": "^2.0.1",
     "lit": "^3.3.3"
   },
