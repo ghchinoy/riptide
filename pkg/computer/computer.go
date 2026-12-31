@@ -562,9 +562,6 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 			defer func() { _ = mcpDrv.Close() }()
 			drv = mcpDrv
 			vpWidth, vpHeight = drv.Viewport()
-			if opts.MakeVideo {
-				emit(EventLog, "Warning: --video CDP screencast is only supported with --driver chrome; use --gif for desktop session replays", nil)
-			}
 			if opts.Invariants != nil {
 				emit(EventLog, "Note: Layer 1 CDP runtime invariants are skipped for non-Chrome desktop drivers", nil)
 			}
@@ -647,30 +644,52 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 
 			chromeDrv = NewChromedpDriver(ctx, vpWidth, vpHeight, opts.WebMCPIncludeDebugging, nil)
 			drv = chromeDrv
+		}
+	}
 
-			if opts.MakeVideo {
-				videoPath := filepath.Join(sessionPath, "session.mp4")
-				recorder := NewScreencastRecorder(videoPath, ScreencastOptions{
-					MaxWidth:  vpWidth,
-					MaxHeight: vpHeight,
-				})
-				if err := recorder.Start(ctx); err != nil {
-					emit(EventLog, fmt.Sprintf("Warning: video capture disabled (%v)", err), nil)
-				} else {
-					emit(EventStatus, fmt.Sprintf("Recording video via CDP screencast to %s", videoPath), nil)
-					defer func() {
-						stats, stopErr := recorder.Stop()
-						if stopErr != nil {
-							emit(EventError, "Error finalizing video recording", stopErr)
-							return
-						}
-						if stats.Frames == 0 {
-							emit(EventLog, "Video capture finished with 0 frames; skipped session.mp4", nil)
-							return
-						}
-						emit(EventStatus, fmt.Sprintf("Video recorded: %s (%d frames, %d dropped)", videoPath, stats.Frames, stats.Dropped), nil)
-					}()
-				}
+	if opts.MakeVideo {
+		videoPath := filepath.Join(sessionPath, "session.mp4")
+		if chromeDrv != nil {
+			recorder := NewScreencastRecorder(videoPath, ScreencastOptions{
+				MaxWidth:  vpWidth,
+				MaxHeight: vpHeight,
+			})
+			if err := recorder.Start(ctx); err != nil {
+				emit(EventLog, fmt.Sprintf("Warning: video capture disabled (%v)", err), nil)
+			} else {
+				emit(EventStatus, fmt.Sprintf("Recording video via CDP screencast to %s", videoPath), nil)
+				defer func() {
+					stats, stopErr := recorder.Stop()
+					if stopErr != nil {
+						emit(EventError, "Error finalizing video recording", stopErr)
+						return
+					}
+					if stats.Frames == 0 {
+						emit(EventLog, "Video capture finished with 0 frames; skipped session.mp4", nil)
+						return
+					}
+					emit(EventStatus, fmt.Sprintf("Video recorded: %s (%d frames, %d dropped)", videoPath, stats.Frames, stats.Dropped), nil)
+				}()
+			}
+		} else if vidDrv, ok := drv.(VideoRecorder); ok {
+			if err := vidDrv.StartRecording(ctx, videoPath); err != nil {
+				emit(EventLog, fmt.Sprintf("Warning: desktop video capture disabled (%v)", err), nil)
+			} else {
+				emit(EventStatus, fmt.Sprintf("Recording desktop video via %s to %s", drv.Name(), videoPath), nil)
+				defer func() {
+					stopCtx, stopCancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer stopCancel()
+					stats, stopErr := vidDrv.StopRecording(stopCtx)
+					if stopErr != nil {
+						emit(EventError, "Error finalizing desktop video recording", stopErr)
+						return
+					}
+					if stats.Frames == 0 {
+						emit(EventLog, "Video capture finished with 0 frames; skipped session.mp4", nil)
+						return
+					}
+					emit(EventStatus, fmt.Sprintf("Video recorded: %s (%d frames, %d dropped)", videoPath, stats.Frames, stats.Dropped), nil)
+				}()
 			}
 		}
 	}

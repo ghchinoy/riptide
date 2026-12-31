@@ -97,6 +97,14 @@ type Driver interface {
 	Close() error
 }
 
+// VideoRecorder is optionally implemented by Drivers that support native
+// continuous MP4 capture (e.g. MCPDriver via riptide-macos-driver SCStream,
+// or fallback frame pump into ffmpeg).
+type VideoRecorder interface {
+	StartRecording(ctx context.Context, outputPath string) error
+	StopRecording(ctx context.Context) (ScreencastStats, error)
+}
+
 // ChromedpDriver wraps an initialized chromedp browser context as a Driver.
 type ChromedpDriver struct {
 	ctx        context.Context

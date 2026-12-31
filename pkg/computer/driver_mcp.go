@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,8 @@ type MCPDriver struct {
 	height        int
 	lastCaptureID string
 	available     map[string]bool
+	nativeRecOn   bool
+	fallbackRec   *PNGFrameRecorder
 	closed        bool
 }
 
@@ -299,7 +302,12 @@ func (d *MCPDriver) Observe(ctx context.Context, opts ObserveOptions) (*Observat
 	if obs.CaptureID != "" {
 		d.lastCaptureID = obs.CaptureID
 	}
+	rec := d.fallbackRec
 	d.mu.Unlock()
+
+	if rec != nil && len(obs.Screenshot) > 0 {
+		rec.PushFrame(obs.Screenshot)
+	}
 
 	obs.Location = d.secrets.RedactString(obs.Location)
 	return obs, nil
@@ -396,6 +404,93 @@ func (d *MCPDriver) Act(ctx context.Context, call *genai.FunctionCall) (map[stri
 	return out, nil
 }
 
+// StartRecording begins native SCStream MP4 recording when the connected MCP
+// driver exposes `start_recording`/`stop_recording` (e.g. riptide-macos-driver),
+// or falls back to piping observed PNG frames into ffmpeg.
+func (d *MCPDriver) StartRecording(ctx context.Context, outputPath string) error {
+	absPath, err := filepath.Abs(outputPath)
+	if err != nil {
+		absPath = outputPath
+	}
+
+	d.mu.Lock()
+	useNative := d.available["start_recording"] && d.available["stop_recording"]
+	targetApp := d.targetApp
+	d.mu.Unlock()
+
+	if useNative {
+		args := map[string]any{
+			"output_path": absPath,
+			"fps":         10,
+		}
+		if targetApp != "" {
+			args["app"] = targetApp
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		res, callErr := d.session.CallTool(callCtx, &mcp.CallToolParams{
+			Name:      "start_recording",
+			Arguments: args,
+		})
+		if callErr != nil {
+			return fmt.Errorf("MCP driver %s(start_recording) failed: %w", d.name, callErr)
+		}
+		if res.IsError {
+			return fmt.Errorf("MCP driver %s(start_recording) error: %s", d.name, d.secrets.RedactString(extractMCPText(res)))
+		}
+		d.mu.Lock()
+		d.nativeRecOn = true
+		d.mu.Unlock()
+		return nil
+	}
+
+	rec, err := StartPNGFrameRecorder(absPath)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.fallbackRec = rec
+	d.mu.Unlock()
+	return nil
+}
+
+// StopRecording finalizes active native or fallback video capture.
+func (d *MCPDriver) StopRecording(ctx context.Context) (ScreencastStats, error) {
+	d.mu.Lock()
+	useNative := d.nativeRecOn
+	d.nativeRecOn = false
+	rec := d.fallbackRec
+	d.fallbackRec = nil
+	d.mu.Unlock()
+
+	if rec != nil {
+		return rec.Stop()
+	}
+	if !useNative || d.session == nil {
+		return ScreencastStats{}, nil
+	}
+
+	stopCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	res, err := d.session.CallTool(stopCtx, &mcp.CallToolParams{
+		Name:      "stop_recording",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		return ScreencastStats{}, fmt.Errorf("MCP driver %s(stop_recording) failed: %w", d.name, err)
+	}
+	if res.IsError {
+		return ScreencastStats{}, fmt.Errorf("MCP driver %s(stop_recording) error: %s", d.name, d.secrets.RedactString(extractMCPText(res)))
+	}
+
+	var parsed struct {
+		Frames  int `json:"frames"`
+		Dropped int `json:"dropped"`
+	}
+	_ = json.Unmarshal([]byte(extractMCPText(res)), &parsed)
+	return ScreencastStats{Frames: parsed.Frames, Dropped: parsed.Dropped}, nil
+}
+
 func (d *MCPDriver) Close() error {
 	d.mu.Lock()
 	if d.closed {
@@ -403,7 +498,12 @@ func (d *MCPDriver) Close() error {
 		return nil
 	}
 	d.closed = true
+	rec := d.fallbackRec
+	d.fallbackRec = nil
 	d.mu.Unlock()
+	if rec != nil {
+		_, _ = rec.Stop()
+	}
 	if d.session != nil {
 		return d.session.Close()
 	}

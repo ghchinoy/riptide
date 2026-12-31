@@ -188,6 +188,26 @@ func (r *ScreencastRecorder) ackFrame(sessionID int64) {
 func (r *ScreencastRecorder) runWriter() {
 	defer close(r.writerDone)
 
+	writeErr := writeFramesToFFmpeg(
+		r.ffmpegBin,
+		"mjpeg",
+		r.outputPath,
+		r.framesCh,
+		&r.frameCount,
+	)
+
+	r.mu.Lock()
+	r.writerErr = writeErr
+	r.mu.Unlock()
+}
+
+func writeFramesToFFmpeg(
+	ffmpegBin string,
+	inputCodec string,
+	outputPath string,
+	framesCh <-chan []byte,
+	frameCount *atomic.Int64,
+) error {
 	var (
 		cmd    *exec.Cmd
 		stdin  io.WriteCloser
@@ -195,11 +215,11 @@ func (r *ScreencastRecorder) runWriter() {
 	)
 
 	startFFmpeg := func() error {
-		cmd = exec.Command(r.ffmpegBin,
+		cmd = exec.Command(ffmpegBin,
 			"-hide_banner",
 			"-loglevel", "error",
 			"-f", "image2pipe",
-			"-vcodec", "mjpeg",
+			"-vcodec", inputCodec,
 			"-use_wallclock_as_timestamps", "1",
 			"-i", "-",
 			"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
@@ -209,7 +229,7 @@ func (r *ScreencastRecorder) runWriter() {
 			"-pix_fmt", "yuv420p",
 			"-fps_mode", "vfr",
 			"-movflags", "+faststart",
-			"-y", r.outputPath,
+			"-y", outputPath,
 		)
 		cmd.Stderr = &stderr
 		var err error
@@ -225,26 +245,25 @@ func (r *ScreencastRecorder) runWriter() {
 	}
 
 	var writeErr error
-	for frame := range r.framesCh {
+	for frame := range framesCh {
 		if len(frame) == 0 {
 			continue
 		}
 		if cmd == nil {
 			if err := startFFmpeg(); err != nil {
 				writeErr = err
-				// Drain remaining frames so Stop never hangs.
-				for range r.framesCh {
+				for range framesCh {
 				}
 				break
 			}
 		}
 		if _, err := stdin.Write(frame); err != nil {
 			writeErr = fmt.Errorf("write frame to ffmpeg: %w", err)
-			for range r.framesCh {
+			for range framesCh {
 			}
 			break
 		}
-		r.frameCount.Add(1)
+		frameCount.Add(1)
 	}
 
 	if cmd != nil {
@@ -261,12 +280,95 @@ func (r *ScreencastRecorder) runWriter() {
 	}
 
 	if writeErr != nil {
-		_ = os.Remove(r.outputPath)
+		_ = os.Remove(outputPath)
 	}
+	return writeErr
+}
+
+// PNGFrameRecorder streams PNG frames (e.g. from external desktop drivers that
+// lack native SCStream recording) into ffmpeg image2pipe to produce session.mp4.
+type PNGFrameRecorder struct {
+	outputPath string
+	ffmpegBin  string
+
+	mu         sync.Mutex
+	closed     bool
+	framesCh   chan []byte
+	writerDone chan struct{}
+	writerErr  error
+
+	frameCount   atomic.Int64
+	droppedCount atomic.Int64
+	stopOnce     sync.Once
+}
+
+// StartPNGFrameRecorder launches a lazy ffmpeg PNG->H.264 MP4 pipe writer.
+func StartPNGFrameRecorder(outputPath string) (*PNGFrameRecorder, error) {
+	if outputPath == "" {
+		return nil, errors.New("video output path is required")
+	}
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg not found on PATH (required for fallback --video capture): %w", err)
+	}
+	rec := &PNGFrameRecorder{
+		outputPath: outputPath,
+		ffmpegBin:  ffmpegBin,
+		framesCh:   make(chan []byte, screencastChannelBuffer),
+		writerDone: make(chan struct{}),
+	}
+	go func() {
+		defer close(rec.writerDone)
+		err := writeFramesToFFmpeg(ffmpegBin, "png", outputPath, rec.framesCh, &rec.frameCount)
+		rec.mu.Lock()
+		rec.writerErr = err
+		rec.mu.Unlock()
+	}()
+	return rec, nil
+}
+
+// PushFrame enqueues a PNG screenshot frame without blocking.
+func (r *PNGFrameRecorder) PushFrame(pngData []byte) {
+	if r == nil || len(pngData) == 0 {
+		return
+	}
+	r.mu.Lock()
+	if !r.closed {
+		select {
+		case r.framesCh <- pngData:
+		default:
+			r.droppedCount.Add(1)
+		}
+	}
+	r.mu.Unlock()
+}
+
+// Stop closes the PNG frame stream and waits for ffmpeg to finalize the MP4.
+func (r *PNGFrameRecorder) Stop() (ScreencastStats, error) {
+	if r == nil {
+		return ScreencastStats{}, nil
+	}
+	r.stopOnce.Do(func() {
+		r.mu.Lock()
+		if !r.closed {
+			r.closed = true
+			close(r.framesCh)
+		}
+		r.mu.Unlock()
+		<-r.writerDone
+	})
 
 	r.mu.Lock()
-	r.writerErr = writeErr
+	err := r.writerErr
 	r.mu.Unlock()
+	stats := ScreencastStats{
+		Frames:  int(r.frameCount.Load()),
+		Dropped: int(r.droppedCount.Load()),
+	}
+	if stats.Frames == 0 {
+		_ = os.Remove(r.outputPath)
+	}
+	return stats, err
 }
 
 // Stop halts Page.startScreencast, flushes all buffered frames into ffmpeg, and

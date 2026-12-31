@@ -94,7 +94,7 @@ func init() {
 	f.Int("max-turns", 0, "Maximum interaction turns (0 = use config/default)")
 	f.Int("max-screenshots", 0, "Screenshots to keep in context (0 = use config/default)")
 	f.Bool("gif", false, "Generate a session.gif replay")
-	f.Bool("video", false, "Record a continuous session.mp4 via CDP Page.startScreencast + ffmpeg")
+	f.Bool("video", false, "Record a continuous session.mp4 video (CDP screencast or native desktop capture)")
 	f.Bool("show-browser", false, "Show the Chrome window (disable headless)")
 	f.Bool("axt", false, "Inject Accessibility Tree alongside screenshots")
 	f.Bool("webmcp", true, "Enable automatic WebMCP tool discovery and execution (session.webmcp)")

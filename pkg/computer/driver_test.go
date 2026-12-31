@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -358,5 +359,70 @@ func TestMCPDriver_PreflightFailsFastOnMissingTCC(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("pre-flight error %q missing expected substring %q", err.Error(), want)
 		}
+	}
+}
+
+func TestMCPDriver_VideoRecordingNativeDispatch(t *testing.T) {
+	mockSrv := mcp.NewServer(&mcp.Implementation{Name: "mock-macos-rec", Version: "0.3.0"}, nil)
+
+	var (
+		mu          sync.Mutex
+		gotOutPath  string
+		stoppedCall bool
+	)
+
+	mcp.AddTool(mockSrv, &mcp.Tool{Name: "start_recording", Description: "Start recording"},
+		func(_ context.Context, _ *mcp.CallToolRequest, in map[string]any) (*mcp.CallToolResult, map[string]any, error) {
+			mu.Lock()
+			gotOutPath, _ = in["output_path"].(string)
+			mu.Unlock()
+			return nil, map[string]any{"ok": true, "output_path": gotOutPath}, nil
+		})
+	mcp.AddTool(mockSrv, &mcp.Tool{Name: "stop_recording", Description: "Stop recording"},
+		func(_ context.Context, _ *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, map[string]any, error) {
+			mu.Lock()
+			stoppedCall = true
+			mu.Unlock()
+			return nil, map[string]any{"ok": true, "frames": 42, "dropped": 1}, nil
+		})
+
+	ct, st := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	srvDone := make(chan struct{})
+	go func() {
+		_ = mockSrv.Run(ctx, st)
+		close(srvDone)
+	}()
+
+	drv, err := NewMCPDriver(ctx, MCPDriverConfig{
+		Kind:          DriverMacOS,
+		TargetApp:     "Calculator",
+		Transport:     ct,
+		SkipPreflight: true,
+	})
+	if err != nil {
+		t.Fatalf("NewMCPDriver failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = drv.Close()
+		<-srvDone
+	})
+
+	relOut := filepath.Join("sessions", "abc", "session.mp4")
+	if err := drv.StartRecording(ctx, relOut); err != nil {
+		t.Fatalf("StartRecording failed: %v", err)
+	}
+	stats, err := drv.StopRecording(ctx)
+	if err != nil {
+		t.Fatalf("StopRecording failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !filepath.IsAbs(gotOutPath) {
+		t.Errorf("start_recording output_path = %q, want absolute path for LaunchServices agent", gotOutPath)
+	}
+	if !stoppedCall || stats.Frames != 42 || stats.Dropped != 1 {
+		t.Errorf("StopRecording = (stopped=%v, stats=%+v), want true/{42,1}", stoppedCall, stats)
 	}
 }
