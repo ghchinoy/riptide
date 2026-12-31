@@ -1,0 +1,59 @@
+{
+  "name": "macos-desktop-showcase",
+  "description": "Gherkin + Riptide + riptide-macos-driver behavioral showcase across Apple Calculator (AppKit), Pronouncing Elvish (SwiftUI), and Watcher (Flutter Desktop) with native SCStream H.264 MP4 recording.",
+  "location": "global",
+  "driver": "macos",
+  "video": true,
+  "models": [
+    "gemini-helium"
+  ],
+  "thinking_levels": [
+    "LOW"
+  ],
+  "default_max_turns": 10,
+  "use_axt": true,
+  "markdown_output": "suites/macos-desktop/results.md",
+  "json_output": "suites/macos-desktop/results.json",
+  "junit_output": "suites/macos-desktop/results.xml",
+  "scenarios": [
+    {
+      "id": "calculator_arithmetic",
+      "name": "Calculator arithmetic (AppKit / system app)",
+      "feature": "desktop-showcase.feature",
+      "tags": "@calculator",
+      "target_app": "com.apple.calculator",
+      "max_turns": 10,
+      "assertions": {
+        "expected_outcomes": [
+          "goal_achieved"
+        ]
+      }
+    },
+    {
+      "id": "elvish_random_phrase",
+      "name": "Pronouncing Elvish phrase randomization (SwiftUI)",
+      "feature": "desktop-showcase.feature",
+      "tags": "@elvish",
+      "target_app": "com.mithlond.Mithlond.Elvish",
+      "max_turns": 8,
+      "assertions": {
+        "expected_outcomes": [
+          "goal_achieved"
+        ]
+      }
+    },
+    {
+      "id": "watcher_settings_modal",
+      "name": "Watcher settings navigation (Flutter Desktop)",
+      "feature": "desktop-showcase.feature",
+      "tags": "@watcher",
+      "target_app": "wtf.ghc.watcher",
+      "max_turns": 8,
+      "assertions": {
+        "expected_outcomes": [
+          "goal_achieved"
+        ]
+      }
+    }
+  ]
+}
