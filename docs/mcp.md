@@ -12,8 +12,8 @@ Riptide includes a built-in **Model Context Protocol (MCP)** server (`riptide mc
 
 | Flag | Tools Exposed | Recommended When |
 | :--- | :--- | :--- |
-| `--mode full` *(default)* | **9 tools** (Mode A + Mode B) | General-purpose agent setup — inspect sessions, call WebMCP tools, drive Chrome directly, or launch autonomous runs. |
-| `--mode orchestrator` | **5 tools** (`riptide_sessions_list`, `riptide_session_get`, `riptide_webmcp_list`, `riptide_webmcp_call`, `riptide_run`) | You want the host agent to delegate multi-step browser/Gherkin tasks to Riptide or triage recorded runs without low-level click tools. |
+| `--mode full` *(default)* | **10 tools** (Mode A + Mode B) + `riptide://` Resources + Prompts | General-purpose agent setup — inspect sessions, call WebMCP tools, drive Chrome directly, or launch autonomous runs and suites. |
+| `--mode orchestrator` | **6 tools** (`riptide_sessions_list`, `riptide_session_get`, `riptide_webmcp_list`, `riptide_webmcp_call`, `riptide_run`, `riptide_test`) + Resources + Prompts | You want the host agent to delegate multi-step browser/desktop/Gherkin tasks to Riptide or triage recorded runs without low-level click tools. |
 | `--mode driver` | **4 tools** (`browser_open`, `browser_observe`, `browser_act`, `browser_close`) | You want the host agent itself (e.g., Antigravity, Claude Code) to drive Chrome + WebMCP turn-by-turn with PNG `ImageContent` and `capture_id` staleness checks. |
 
 All diagnostic logs are redirected to `stderr` so `stdout` stays pure JSON-RPC.
@@ -188,7 +188,19 @@ GOOGLE_CLOUD_LOCATION = "global"
 | `riptide_session_get` | Yes | `session_id`, `include_logs` | Parsed turns, token/latency telemetry, WebMCP events, alerts, and `verification.json` 3-layer verdicts |
 | `riptide_webmcp_list` | Yes | `url` *or* `attach_url` (`tab_id`, `tab_url_match`), `include_debugging` | `WebMCPDiagnostics` (`document.modelContext`, `Permissions-Policy`, CDP Origin Trials) + discovered tools |
 | `riptide_webmcp_call` | No | `url` *or* `attach_url`, `tool_name`, `args`, `allow_consequential`, `include_screenshot` | Structured WebMCP execution result + post-action PNG `ImageContent` |
-| `riptide_run` | No | `prompt` *or* `feature` (`scenario`, `tags`), `model`, `max_turns`, `video`, `gif`, `invariants`, `verify`, `secret_files`, `secret_envs`, `async` | `session_id`, `session_dir`, `status` (`finished`\|`running`), `turns`, `has_video`/`has_gif`, and 3-layer `verification` verdict (emits per-turn MCP `notifications/progress` when `progressToken` is supplied) |
+| `riptide_run` | No | `prompt` *or* `feature` (`scenario`, `tags`), `driver` (`chrome`\|`macos`\|`cua`\|`mcp`), `driver_cmd`, `target_app`, `model`, `max_turns`, `video`, `gif`, `invariants`, `verify`, `secret_files`, `secret_envs`, `async` | `session_id`, `session_dir`, `status` (`finished`\|`running`), `turns`, `has_video`/`has_gif`, and 3-layer `verification` verdict (emits per-turn MCP `notifications/progress` when `progressToken` is supplied) |
+| `riptide_test` | No | `target` (`suite.json`, `.feature`, or dir), `tags`, `scenarios`, `models`, `thinking_levels`, `max_turns`, `driver`, `driver_cmd`, `target_app`, `video`, `gif`, `format` (`json`\|`markdown`\|`junit`\|`all`), `dry_run` | Expanded `planned_cases` (when `dry_run: true`) or structured `SuiteReport` with per-case Layer 1/2/3 verdicts plus optional Markdown and JUnit XML summaries |
+
+### MCP Resources & Prompts
+
+- **Session Artifact Resource Templates (`riptide://`):**
+  - `riptide://sessions/{id}/verification` (`application/json`) — 3-layer `verification.json`
+  - `riptide://sessions/{id}/log` (`text/plain`) — recorded `session.log`
+  - `riptide://sessions/{id}/screenshots/{turn}` (`image/png` binary blob) — turn screenshot (`turn_<turn>_post.png`)
+- **Reusable MCP Prompts:**
+  - `audit-page` (`url`, optional `focus`) — visual, AXT, contrast, and Shadow DOM layout audit workflow
+  - `inspect-webmcp` (`url` or `attach_url`) — zero-Vertex WebMCP diagnostics and safe-vs-consequential tool classification
+  - `run-gherkin` (`feature`, optional `tags`) — 3-layer Gherkin execution and verdict triage workflow
 
 ### Mode B — Stateful Browser & WebMCP Driver
 
@@ -324,5 +336,5 @@ riptide mcp --transport http --listen :8084 --mode full \
 ### 3. Optional OAuth Scope Gating (`--require-scopes`)
 When deploying behind an OAuth 2.1 bearer token verifier (`HTTPConfig.TokenVerifier` via `go-sdk/auth.RequireBearerToken`) or `--require-scopes`:
 * **`riptide:read`** — authorizes read-only tools (`riptide_sessions_list`, `riptide_session_get`, `riptide_webmcp_list`, `browser_observe`).
-* **`riptide:exec`** — authorizes execution/mutating tools (`riptide_run`, `riptide_webmcp_call`, `browser_open`, `browser_act`, `browser_close`).
+* **`riptide:exec`** — authorizes execution/mutating tools (`riptide_run`, `riptide_test`, `riptide_webmcp_call`, `browser_open`, `browser_act`, `browser_close`).
 * Local `stdio` sessions bypass OAuth scope checks automatically.

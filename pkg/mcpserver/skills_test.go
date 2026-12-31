@@ -199,16 +199,38 @@ func TestSEP2640_PaginationAndDirectoryReadOverHTTP(t *testing.T) {
 		t.Errorf("expected JSON-RPC error for unknown skill URI, got %+v", bad)
 	}
 
-	// 5. resources/directory/read lists SKILL.md inside skill directory.
+	// 5. resources/directory/read lists SKILL.md and references/ inside skill directory.
 	dirResp := postRPC(`{"jsonrpc":"2.0","id":5,"method":"resources/directory/read","params":{"uri":"skill://riptide-gherkin-bdd"}}`)
 	dirRes, _ := dirResp["result"].(map[string]any)
 	dirItems, _ := dirRes["resources"].([]any)
-	if len(dirItems) != 1 {
-		t.Fatalf("resources/directory/read returned %d items, want 1: %+v", len(dirItems), dirResp)
+	if len(dirItems) < 2 {
+		t.Fatalf("resources/directory/read returned %d items, want >= 2 (SKILL.md + references/): %+v", len(dirItems), dirResp)
 	}
-	firstItem, _ := dirItems[0].(map[string]any)
-	if firstItem["uri"] != "skill://riptide-gherkin-bdd/SKILL.md" {
-		t.Errorf("directory child uri = %v, want skill://riptide-gherkin-bdd/SKILL.md", firstItem["uri"])
+	foundSkillMD := false
+	foundRefsDir := false
+	for _, rawItem := range dirItems {
+		item, _ := rawItem.(map[string]any)
+		switch item["uri"] {
+		case "skill://riptide-gherkin-bdd/SKILL.md":
+			foundSkillMD = true
+		case "skill://riptide-gherkin-bdd/references":
+			foundRefsDir = true
+		}
+	}
+	if !foundSkillMD || !foundRefsDir {
+		t.Errorf("resources/directory/read missing expected entries (skillMD=%v, refsDir=%v): %+v", foundSkillMD, foundRefsDir, dirItems)
+	}
+
+	// 6. resources/directory/read inside references/ lists invariants.md.
+	refsResp := postRPC(`{"jsonrpc":"2.0","id":6,"method":"resources/directory/read","params":{"uri":"skill://riptide-gherkin-bdd/references"}}`)
+	refsRes, _ := refsResp["result"].(map[string]any)
+	refsItems, _ := refsRes["resources"].([]any)
+	if len(refsItems) != 1 {
+		t.Fatalf("resources/directory/read(references) returned %d items, want 1: %+v", len(refsItems), refsResp)
+	}
+	refItem, _ := refsItems[0].(map[string]any)
+	if refItem["uri"] != "skill://riptide-gherkin-bdd/references/invariants.md" {
+		t.Errorf("references child uri = %v, want skill://riptide-gherkin-bdd/references/invariants.md", refItem["uri"])
 	}
 }
 
@@ -311,21 +333,49 @@ func TestEmbeddedSkills_MatchAgentPluginBundle(t *testing.T) {
 	if len(entries) != 4 {
 		t.Fatalf("expected 4 plugin skills in %q, got %d", pluginSkillsDir, len(entries))
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+
+	seen := make(map[string]bool)
+	err = filepath.WalkDir(pluginSkillsDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
 		}
-		name := entry.Name()
-		pluginBytes, err := os.ReadFile(filepath.Join(pluginSkillsDir, name, "SKILL.md"))
+		rel, err := filepath.Rel(pluginSkillsDir, path)
 		if err != nil {
-			t.Fatalf("read plugin SKILL.md for %q: %v", name, err)
+			return err
 		}
-		embeddedBytes, err := fs.ReadFile(EmbeddedSkillsFS(), "skills/"+name+"/SKILL.md")
+		relSlash := filepath.ToSlash(rel)
+		seen[relSlash] = true
+
+		pluginBytes, err := os.ReadFile(path)
 		if err != nil {
-			t.Fatalf("read embedded SKILL.md for %q: %v", name, err)
+			return err
+		}
+		embeddedBytes, err := fs.ReadFile(EmbeddedSkillsFS(), "skills/"+relSlash)
+		if err != nil {
+			t.Errorf("embedded skill file missing for plugin file %q: %v", relSlash, err)
+			return nil
 		}
 		if !bytes.Equal(pluginBytes, embeddedBytes) {
-			t.Errorf("skill %q drifted between plugins/riptide/skills and pkg/mcpserver/skills", name)
+			t.Errorf("skill file %q drifted between plugins/riptide/skills and pkg/mcpserver/skills", relSlash)
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WalkDir(%q) failed: %v", pluginSkillsDir, err)
+	}
+
+	// Also verify no embedded skill files exist without a matching plugin bundle file.
+	err = fs.WalkDir(EmbeddedSkillsFS(), "skills", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		rel := strings.TrimPrefix(path, "skills/")
+		if !seen[rel] {
+			t.Errorf("embedded skill file %q is missing from plugins/riptide/skills", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("fs.WalkDir(EmbeddedSkillsFS) failed: %v", err)
 	}
 }

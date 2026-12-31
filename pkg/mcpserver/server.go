@@ -159,6 +159,10 @@ func New(cfg Config) (*Server, error) {
 		//nolint:staticcheck // Intentional: retain MCP logging capability during SEP-2577 deprecation window for client compatibility.
 		Logging: &mcp.LoggingCapabilities{},
 	}
+	if cfg.Mode == ModeFull || cfg.Mode == ModeOrchestrator {
+		caps.Resources = &mcp.ResourceCapabilities{}
+		caps.Prompts = &mcp.PromptCapabilities{}
+	}
 	var skillsFS fs.FS
 	var skillsOpts *skills.Options
 	if !cfg.DisableSkills {
@@ -211,6 +215,9 @@ func New(cfg Config) (*Server, error) {
 
 	if cfg.Mode == ModeFull || cfg.Mode == ModeOrchestrator {
 		s.registerOrchestratorTools()
+		s.registerTestTool()
+		s.registerSessionResources()
+		s.registerPrompts()
 	}
 	if cfg.Mode == ModeFull || cfg.Mode == ModeDriver {
 		s.registerDriverTools()
@@ -326,11 +333,14 @@ type riptideRunInput struct {
 	Feature                  string   `json:"feature,omitempty" jsonschema:"Path to a Gherkin .feature file (mutually exclusive with prompt)"`
 	Scenario                 string   `json:"scenario,omitempty" jsonschema:"Scenario name filter when using feature"`
 	Tags                     string   `json:"tags,omitempty" jsonschema:"Cucumber tag filter when using feature"`
+	Driver                   string   `json:"driver,omitempty" jsonschema:"Execution backend: chrome (default) | macos | cua | mcp"`
+	DriverCmd                string   `json:"driver_cmd,omitempty" jsonschema:"Custom command to launch an external MCP driver (e.g. '/path/to/riptide-macos-driver mcp')"`
+	TargetApp                string   `json:"target_app,omitempty" jsonschema:"Target desktop application name or bundle ID when using a desktop driver (macos | cua | mcp)"`
 	Model                    string   `json:"model,omitempty" jsonschema:"Gemini model override (default from Riptide config)"`
 	MaxTurns                 int      `json:"max_turns,omitempty" jsonschema:"Maximum turns (default 20)"`
-	Video                    bool     `json:"video,omitempty" jsonschema:"Record sessions/<id>/session.mp4 via CDP Page.startScreencast + ffmpeg"`
+	Video                    bool     `json:"video,omitempty" jsonschema:"Record sessions/<id>/session.mp4 via CDP Page.startScreencast or native desktop capture"`
 	Gif                      bool     `json:"gif,omitempty" jsonschema:"Generate sessions/<id>/session.gif"`
-	Invariants               *bool    `json:"invariants,omitempty" jsonschema:"Enable Layer 1 continuous CDP invariants (default true for feature, false for prompt)"`
+	Invariants               *bool    `json:"invariants,omitempty" jsonschema:"Enable Layer 1 continuous CDP invariants (default true for feature on chrome, skipped for desktop drivers)"`
 	Verify                   *bool    `json:"verify,omitempty" jsonschema:"Enable Layer 3 read-only Then verification when running feature (default true)"`
 	AllowConsequentialWebMCP bool     `json:"allow_consequential_webmcp,omitempty" jsonschema:"Allow auto-approving consequentialHint WebMCP tools (default false)"`
 	SecretFiles              []string `json:"secret_files,omitempty" jsonschema:"Session secrets loaded from disk as NAME=/path/to/file (referenced in prompt as {{secret:NAME}})"`
@@ -565,12 +575,17 @@ func (s *Server) handleRiptideRun(ctx context.Context, req *mcp.CallToolRequest,
 		return nil, riptideRunOutput{}, err
 	}
 
+	drvKind, err := computer.ParseDriverKind(in.Driver)
+	if err != nil {
+		return nil, riptideRunOutput{}, err
+	}
+
 	var invCfg *computer.InvariantConfig
 	enableInv := selectedScenario != nil
 	if in.Invariants != nil {
 		enableInv = *in.Invariants
 	}
-	if enableInv {
+	if enableInv && drvKind == computer.DriverChrome {
 		cfg := computer.DefaultInvariantConfig()
 		invCfg = &cfg
 	}
@@ -613,6 +628,9 @@ func (s *Server) handleRiptideRun(ctx context.Context, req *mcp.CallToolRequest,
 		modelName = s.cfg.DefaultModel
 	}
 	opts := computer.RunOptions{
+		DriverKind:               drvKind,
+		DriverCommand:            strings.TrimSpace(in.DriverCmd),
+		TargetApp:                strings.TrimSpace(in.TargetApp),
 		MakeGif:                  in.Gif,
 		MakeVideo:                in.Video,
 		UserAgent:                s.cfg.DefaultUserAgent,

@@ -78,8 +78,8 @@ func TestHTTPHandler_HealthzAndStreamableMCP(t *testing.T) {
 	defer func() { _ = cs.Close() }()
 
 	tools := toolNames(t, cs)
-	if len(tools) != 5 {
-		t.Errorf("HTTP orchestrator tools = %v (count %d), want 5", tools, len(tools))
+	if len(tools) != 6 {
+		t.Errorf("HTTP orchestrator tools = %v (count %d), want 6", tools, len(tools))
 	}
 
 	callRes, err := cs.CallTool(context.Background(), &mcp.CallToolParams{

@@ -27,3 +27,7 @@ Use Mode B (`browser_open` → `browser_observe` / `browser_act` → `browser_cl
      - `webmcp_execute_tool`: `{"name": "describe_board", "args": {}}`
 3. **Keep snapshots compact:** `webmcp_tools_mode` defaults to `"on_change"`, returning full WebMCP schemas on `browser_open` (or after navigation/`toolchange`) and compact `webmcp_tool_names` otherwise. Use `include_screenshot: false` when only reading metadata.
 4. **Always close:** Call `browser_close` with `handle_id` when finished to release the managed Chrome instance (or cleanly detach from an attached tab).
+
+## Progressive Disclosure References
+
+- Full `browser_act` action matrix (`select_option`, `drag_and_drop`, coordinate mapping, snapshot modes): [references/actions.md](references/actions.md)

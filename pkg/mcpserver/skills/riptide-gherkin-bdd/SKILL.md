@@ -37,3 +37,7 @@ Call `riptide_run` with an absolute path to the `.feature` file (important when 
 1. Call `riptide_sessions_list` (optionally with `webmcp_only: true` or `status: "finished"`) to find recent runs.
 2. Call `riptide_session_get` with `session_id` (and `include_logs: false` first to keep context compact) to inspect turns, alerts, WebMCP event counts, and `verification.json`.
 3. Treat `unverifiable` `Then` steps honestly: they indicate assertions outside browser observability (such as backend server logs) rather than silent failures.
+
+## Progressive Disclosure References
+
+- Layer 1 CDP invariant predicate syntax (`always`/`eventually`), Layer 2 traces, and Layer 3 multi-keyframe `Then` authoring: [references/invariants.md](references/invariants.md)

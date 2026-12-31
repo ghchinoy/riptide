@@ -105,6 +105,7 @@ func TestNew_ToolDiscoveryModes(t *testing.T) {
 		"riptide_run",
 		"riptide_session_get",
 		"riptide_sessions_list",
+		"riptide_test",
 		"riptide_webmcp_call",
 		"riptide_webmcp_list",
 	}
