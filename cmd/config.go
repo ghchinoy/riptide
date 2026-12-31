@@ -155,6 +155,7 @@ var configShowCmd = &cobra.Command{
 			"google.project", "google.location",
 			"model.name", "model.thinking_budget", "model.thinking_level",
 			"browser.attach_url", "browser.tab_id", "browser.tab_url_match",
+			"browser.width", "browser.height",
 			"session.max_turns", "session.max_screenshots",
 			"session.axt", "session.webmcp",
 			"session.allow_consequential_webmcp", "session.webmcp_include_debugging",
@@ -209,7 +210,7 @@ var configShowCmd = &cobra.Command{
 		}{
 			{"Credentials", []string{"google.project", "google.location"}},
 			{"Model", []string{"model.name", "model.thinking_budget", "model.thinking_level"}},
-			{"Browser Attach", []string{"browser.attach_url", "browser.tab_id", "browser.tab_url_match"}},
+			{"Browser", []string{"browser.width", "browser.height", "browser.attach_url", "browser.tab_id", "browser.tab_url_match"}},
 			{"Session Defaults", []string{
 				"session.max_turns", "session.max_screenshots",
 				"session.axt", "session.webmcp",

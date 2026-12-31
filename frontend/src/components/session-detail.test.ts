@@ -225,4 +225,49 @@ describe('<session-detail>', () => {
     expect(el.lightboxOpen).toBe(true);
     expect(el.lightboxSrc).toContain('session.gif');
   });
+
+  it('renders interactive safety approval banner and posts approval decision', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/safety') && init?.method === 'POST') {
+        return { ok: true, status: 200, statusText: 'OK', json: async () => ({ approved: true }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({ ...SAMPLE_SESSION, status: 'active', managed: true }),
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('WebSocket', undefined);
+
+    const el = document.createElement('session-detail') as SessionDetail;
+    el.sessionId = 'sess-webmcp-01';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.session?.id).toBe('sess-webmcp-01');
+    });
+
+    el.handleStreamMessage({
+      type: 'safety_request',
+      request_id: 'req-42',
+      session_id: 'sess-webmcp-01',
+      explanation: 'Confirm consequential tool clear_board',
+    });
+    await el.updateComplete;
+
+    const safetyBanner = Array.from(el.shadowRoot!.querySelectorAll('lustrous-banner')).find(
+      (b) => b.getAttribute('heading') === 'Safety Confirmation Required',
+    );
+    expect(safetyBanner).toBeDefined();
+
+    await el.respondToSafety(true);
+    await el.updateComplete;
+
+    expect(el.pendingSafety).toBeNull();
+    const safetyPost = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/safety'));
+    expect(safetyPost).toBeDefined();
+    expect(String(safetyPost?.[1]?.body)).toContain('"approved":true');
+  });
 });

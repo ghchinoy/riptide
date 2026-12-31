@@ -338,6 +338,8 @@ type riptideRunInput struct {
 	TargetApp                string   `json:"target_app,omitempty" jsonschema:"Target desktop application name or bundle ID when using a desktop driver (macos | cua | mcp)"`
 	Model                    string   `json:"model,omitempty" jsonschema:"Gemini model override (default from Riptide config)"`
 	MaxTurns                 int      `json:"max_turns,omitempty" jsonschema:"Maximum turns (default 20)"`
+	Width                    int      `json:"width,omitempty" jsonschema:"Optional browser viewport width in pixels (default 1280)"`
+	Height                   int      `json:"height,omitempty" jsonschema:"Optional browser viewport height in pixels (default 1024)"`
 	Video                    bool     `json:"video,omitempty" jsonschema:"Record sessions/<id>/session.mp4 via CDP Page.startScreencast or native desktop capture"`
 	Gif                      bool     `json:"gif,omitempty" jsonschema:"Generate sessions/<id>/session.gif"`
 	Invariants               *bool    `json:"invariants,omitempty" jsonschema:"Enable Layer 1 continuous CDP invariants (default true for feature on chrome, skipped for desktop drivers)"`
@@ -627,10 +629,17 @@ func (s *Server) handleRiptideRun(ctx context.Context, req *mcp.CallToolRequest,
 	if modelName == "" {
 		modelName = s.cfg.DefaultModel
 	}
+	vpWidth, vpHeight, err := computer.ResolveViewport(in.Width, in.Height)
+	if err != nil {
+		return nil, riptideRunOutput{}, err
+	}
+
 	opts := computer.RunOptions{
 		DriverKind:               drvKind,
 		DriverCommand:            strings.TrimSpace(in.DriverCmd),
 		TargetApp:                strings.TrimSpace(in.TargetApp),
+		ViewportWidth:            vpWidth,
+		ViewportHeight:           vpHeight,
 		MakeGif:                  in.Gif,
 		MakeVideo:                in.Video,
 		UserAgent:                s.cfg.DefaultUserAgent,

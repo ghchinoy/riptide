@@ -414,9 +414,48 @@ func formatActionSummary(turn int, fc *genai.FunctionCall, actionName string, re
 //     omitted: they are deprecated/no-op in modern Chromium and can interfere
 //     with modern WASM/OPFS/WebMCP pages; ephemeral temp profiles + container
 //     isolation provide stronger filesystem boundaries.
+const (
+	// DefaultViewportWidth is the default logical browser viewport width in pixels.
+	DefaultViewportWidth = 1280
+	// DefaultViewportHeight is the default logical browser viewport height in pixels.
+	DefaultViewportHeight = 1024
+	// MinViewportDim is the minimum allowed logical viewport width or height.
+	MinViewportDim = 320
+	// MaxViewportDim is the maximum allowed logical viewport width or height.
+	MaxViewportDim = 7680
+)
+
+// ResolveViewport validates and normalizes requested viewport dimensions.
+// Zero values fall back to DefaultViewportWidth (1280) and DefaultViewportHeight (1024).
+func ResolveViewport(width, height int) (int, int, error) {
+	if width == 0 {
+		width = DefaultViewportWidth
+	}
+	if height == 0 {
+		height = DefaultViewportHeight
+	}
+	if width < MinViewportDim || width > MaxViewportDim {
+		return 0, 0, fmt.Errorf("invalid viewport width %d: must be between %d and %d", width, MinViewportDim, MaxViewportDim)
+	}
+	if height < MinViewportDim || height > MaxViewportDim {
+		return 0, 0, fmt.Errorf("invalid viewport height %d: must be between %d and %d", height, MinViewportDim, MaxViewportDim)
+	}
+	return width, height, nil
+}
+
 func managedChromeExecAllocatorOptions(userAgent string, showBrowser bool) []chromedp.ExecAllocatorOption {
+	return managedChromeExecAllocatorOptionsWithViewport(userAgent, showBrowser, DefaultViewportWidth, DefaultViewportHeight)
+}
+
+func managedChromeExecAllocatorOptionsWithViewport(userAgent string, showBrowser bool, width, height int) []chromedp.ExecAllocatorOption {
+	if width <= 0 {
+		width = DefaultViewportWidth
+	}
+	if height <= 0 {
+		height = DefaultViewportHeight
+	}
 	execOpts := append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.WindowSize(1280, 1024),
+		chromedp.WindowSize(width, height),
 		chromedp.NoSandbox,
 		chromedp.DisableGPU,
 		chromedp.Flag("disable-extensions", true),
@@ -457,6 +496,8 @@ type RunOptions struct {
 	AttachURL                string
 	TabID                    string
 	TabURLMatch              string
+	ViewportWidth            int
+	ViewportHeight           int
 	Secrets                  *SecretStore
 	BlockedDomains           []string
 	Invariants               *InvariantConfig
@@ -528,13 +569,17 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 		return fmt.Errorf("failed to create output dir: %w", err)
 	}
 
+	vpWidth, vpHeight, vpErr := ResolveViewport(opts.ViewportWidth, opts.ViewportHeight)
+	if vpErr != nil {
+		return vpErr
+	}
+
 	// 1. Setup Driver (built-in ChromedpDriver by default, or pluggable desktop MCPDriver)
 	var (
 		drv                      Driver
 		chromeDrv                *ChromedpDriver
 		monitor                  *InvariantMonitor
 		isAttachingToExistingTab bool
-		vpWidth, vpHeight        = 1280, 1024
 	)
 
 	if opts.Driver != nil {
@@ -588,7 +633,7 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 				}
 			} else {
 				emit(EventStatus, "Initializing browser allocator...", nil)
-				execOpts := managedChromeExecAllocatorOptions(opts.UserAgent, opts.ShowBrowser)
+				execOpts := managedChromeExecAllocatorOptionsWithViewport(opts.UserAgent, opts.ShowBrowser, vpWidth, vpHeight)
 				allocCtx, allocCancel = chromedp.NewExecAllocator(ctx, execOpts...)
 			}
 			defer allocCancel()
@@ -1085,7 +1130,7 @@ turnLoop:
 			var postDom string
 			if chromeDrv != nil {
 				var shotErr error
-				newBuf, shotErr = capturePostActionScreenshot(ctx, i, ac, outputDir, emit, opts.DebugScreenshots)
+				newBuf, shotErr = capturePostActionScreenshot(ctx, i, ac, outputDir, emit, opts.DebugScreenshots, vpWidth, vpHeight)
 				if shotErr != nil {
 					emit(EventError, "Failed to capture post-action screenshot", shotErr)
 				}
@@ -1520,7 +1565,7 @@ func actionWaitDuration(ac actionClass) time.Duration {
 	}
 }
 
-func capturePostActionScreenshot(ctx context.Context, i int, ac actionClass, outputDir string, emit func(EventType, string, any), debugScreenshots bool) ([]byte, error) {
+func capturePostActionScreenshot(ctx context.Context, i int, ac actionClass, outputDir string, emit func(EventType, string, any), debugScreenshots bool, vpWidth, vpHeight int) ([]byte, error) {
 	var newBuf []byte
 	screenshotStart := time.Now()
 
@@ -1557,7 +1602,7 @@ func capturePostActionScreenshot(ctx context.Context, i int, ac actionClass, out
 		// Default: OFF. Enable with --debug-screenshots for post-session analysis.
 		if debugScreenshots {
 			var fullBuf []byte
-			if err := captureFullPageScreenshot(ctx, &fullBuf); err == nil {
+			if err := captureFullPageScreenshot(ctx, &fullBuf, vpWidth, vpHeight); err == nil {
 				fullFilename := filepath.Join(outputDir, fmt.Sprintf("turn_%d_full.png", i+1))
 				_ = os.WriteFile(fullFilename, fullBuf, 0644)
 			}

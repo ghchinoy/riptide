@@ -33,21 +33,30 @@ import {
 } from '@ghchinoy/lustrous-lit/theme';
 
 import '@ghchinoy/lustrous-lit/components/lustrous-badge';
+import '@ghchinoy/lustrous-lit/components/lustrous-banner';
 import '@ghchinoy/lustrous-lit/components/lustrous-box';
+import '@ghchinoy/lustrous-lit/components/lustrous-button';
+import '@ghchinoy/lustrous-lit/components/lustrous-dialog';
 import '@ghchinoy/lustrous-lit/components/lustrous-flex';
+import '@ghchinoy/lustrous-lit/components/lustrous-grid';
 import '@ghchinoy/lustrous-lit/components/lustrous-icon';
 import '@ghchinoy/lustrous-lit/components/lustrous-icon-button';
 import '@ghchinoy/lustrous-lit/components/lustrous-search-bar';
 import '@ghchinoy/lustrous-lit/components/lustrous-segmented-control';
 import '@ghchinoy/lustrous-lit/components/lustrous-sidebar';
 import '@ghchinoy/lustrous-lit/components/lustrous-spinner';
+import '@ghchinoy/lustrous-lit/components/lustrous-switch';
 import '@ghchinoy/lustrous-lit/components/lustrous-text';
+import '@ghchinoy/lustrous-lit/components/lustrous-text-area';
+import '@ghchinoy/lustrous-lit/components/lustrous-text-input';
 import '@ghchinoy/lustrous-lit/components/lustrous-tooltip';
 
 import './components/session-list';
 import './components/session-detail';
 
 import {
+  type CreateSessionPayload,
+  type CreateSessionResult,
   type SessionSummary,
   type SessionsUpdatedMessage,
   formatTimestamp,
@@ -72,6 +81,16 @@ export class SessionViewerApp extends LustrousElement {
   @state() sidebarCollapsed = false;
   @state() liveConnected = false;
   @state() themePreference: LustrousThemePreference = 'system';
+  @state() launchDialogOpen = false;
+  @state() launchPrompt = '';
+  @state() launchModel = 'gemini-helium';
+  @state() launchMaxTurns = '20';
+  @state() launchUseAXT = true;
+  @state() launchUseWebMCP = true;
+  @state() launchVideo = false;
+  @state() launchGif = false;
+  @state() launchSubmitting = false;
+  @state() launchError = '';
 
   @query('#outlet') private outlet?: HTMLElement;
   @query('lustrous-search-bar') private searchBar?: HTMLElement;
@@ -284,6 +303,52 @@ export class SessionViewerApp extends LustrousElement {
     Router.go(`/sessions/${encodeURIComponent(id)}`);
   }
 
+  public openLaunchDialog() {
+    this.launchError = '';
+    this.launchDialogOpen = true;
+  }
+
+  public async launchSession() {
+    const prompt = this.launchPrompt.trim();
+    if (!prompt) {
+      this.launchError = 'Prompt is required.';
+      return;
+    }
+    this.launchSubmitting = true;
+    this.launchError = '';
+    try {
+      const parsedTurns = parseInt(this.launchMaxTurns, 10);
+      const payload: CreateSessionPayload = {
+        prompt,
+        model: this.launchModel.trim() || undefined,
+        max_turns: Number.isFinite(parsedTurns) && parsedTurns > 0 ? parsedTurns : undefined,
+        use_axt: this.launchUseAXT,
+        use_webmcp: this.launchUseWebMCP,
+        video: this.launchVideo,
+        gif: this.launchGif,
+      };
+      const resp = await fetch(`${this.apiBase}/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = (await resp.json().catch(() => ({}))) as Partial<CreateSessionResult> & {
+        error?: string;
+      };
+      if (!resp.ok || !body.session_id) {
+        throw new Error(body.error || `HTTP ${resp.status} ${resp.statusText}`);
+      }
+      this.launchDialogOpen = false;
+      this.launchPrompt = '';
+      await this.refreshSessions();
+      this._navigateToSession(body.session_id);
+    } catch (err: unknown) {
+      this.launchError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.launchSubmitting = false;
+    }
+  }
+
   public get filteredSessions(): SessionSummary[] {
     const q = this.searchQuery.trim().toLowerCase();
     return this.sessions.filter((s) => {
@@ -493,6 +558,14 @@ export class SessionViewerApp extends LustrousElement {
                 ${this.loading
                   ? html`<lustrous-spinner size="xs" label="Refreshing sessions"></lustrous-spinner>`
                   : nothing}
+                <lustrous-button
+                  variant="accent"
+                  size="s"
+                  icon="add"
+                  @click=${() => this.openLaunchDialog()}
+                >
+                  New Session
+                </lustrous-button>
                 <lustrous-tooltip content="Theme: ${this.themePreference}">
                   <lustrous-icon-button
                     icon=${this._themeIcon()}
@@ -514,6 +587,119 @@ export class SessionViewerApp extends LustrousElement {
             <div id="outlet" class="content-outlet"></div>
           </lustrous-flex>
         </lustrous-flex-item>
+
+        <lustrous-dialog
+          modal
+          mobile-drawer
+          dismissible
+          heading="Launch Riptide Session"
+          primary-action=${this.launchSubmitting ? 'Starting...' : 'Run Session'}
+          secondary-action="Cancel"
+          ?primary-disabled=${this.launchSubmitting || !this.launchPrompt.trim()}
+          ?open=${this.launchDialogOpen}
+          @lustrous-toggle=${(e: CustomEvent<{ open: boolean }>) => {
+            if (e.target !== e.currentTarget) return;
+            this.launchDialogOpen = e.detail.open;
+          }}
+          @lustrous-action=${(e: CustomEvent<{ action: 'primary' | 'secondary' }>) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.detail.action === 'primary') {
+              void this.launchSession();
+            } else {
+              this.launchDialogOpen = false;
+            }
+          }}
+        >
+          <lustrous-flex direction="column" gap="m">
+            ${this.launchError
+              ? html`
+                  <lustrous-banner
+                    variant="error"
+                    icon="error"
+                    heading="Unable to launch session"
+                    description=${this.launchError}
+                  ></lustrous-banner>
+                `
+              : nothing}
+
+            <lustrous-text-area
+              label="Prompt"
+              placeholder="Navigate to https://example.com and inspect the heading..."
+              rows="4"
+              required
+              .value=${this.launchPrompt}
+              @input=${(e: Event) => {
+                const target = e.target as HTMLTextAreaElement & { value: string };
+                this.launchPrompt = target.value ?? '';
+              }}
+            ></lustrous-text-area>
+
+            <lustrous-grid columns="2" mobile-columns="1" gap="m">
+              <lustrous-text-input
+                label="Model"
+                placeholder="gemini-helium"
+                .value=${this.launchModel}
+                @input=${(e: Event) => {
+                  const target = e.target as HTMLInputElement & { value: string };
+                  this.launchModel = target.value ?? '';
+                }}
+              ></lustrous-text-input>
+              <lustrous-text-input
+                label="Max Turns"
+                type="number"
+                placeholder="20"
+                .value=${this.launchMaxTurns}
+                @input=${(e: Event) => {
+                  const target = e.target as HTMLInputElement & { value: string };
+                  this.launchMaxTurns = target.value ?? '';
+                }}
+              ></lustrous-text-input>
+            </lustrous-grid>
+
+            <lustrous-flex align="center" gap="l" wrap="wrap">
+              <lustrous-switch
+                size="s"
+                ?checked=${this.launchUseAXT}
+                @change=${(e: Event) => {
+                  const target = e.target as HTMLInputElement & { checked: boolean };
+                  this.launchUseAXT = Boolean(target.checked);
+                }}
+              >
+                AXTree grounding
+              </lustrous-switch>
+              <lustrous-switch
+                size="s"
+                ?checked=${this.launchUseWebMCP}
+                @change=${(e: Event) => {
+                  const target = e.target as HTMLInputElement & { checked: boolean };
+                  this.launchUseWebMCP = Boolean(target.checked);
+                }}
+              >
+                WebMCP tools
+              </lustrous-switch>
+              <lustrous-switch
+                size="s"
+                ?checked=${this.launchVideo}
+                @change=${(e: Event) => {
+                  const target = e.target as HTMLInputElement & { checked: boolean };
+                  this.launchVideo = Boolean(target.checked);
+                }}
+              >
+                Record MP4
+              </lustrous-switch>
+              <lustrous-switch
+                size="s"
+                ?checked=${this.launchGif}
+                @change=${(e: Event) => {
+                  const target = e.target as HTMLInputElement & { checked: boolean };
+                  this.launchGif = Boolean(target.checked);
+                }}
+              >
+                Record GIF
+              </lustrous-switch>
+            </lustrous-flex>
+          </lustrous-flex>
+        </lustrous-dialog>
       </lustrous-flex>
     `;
   }

@@ -17,10 +17,10 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/ghchinoy/riptide/pkg/computer"
 	"os"
 	"path/filepath"
@@ -104,7 +104,7 @@ func (m Model) Init() tea.Cmd {
 	return m.spinner.Tick
 }
 
-func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleKeyMsg(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.showJSON || m.showHistory {
 		switch msg.String() {
 		case "j", "h", "esc":
@@ -167,17 +167,17 @@ func (m Model) handleWindowSizeMsg(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	m.height = msg.Height
 
 	if !m.ready {
-		m.viewport = viewport.New(msg.Width, msg.Height-headerHeight-footerHeight)
-		m.jsonViewport = viewport.New(msg.Width-4, msg.Height-8)
-		m.logViewport = viewport.New(msg.Width-4, msg.Height-8)
+		m.viewport = viewport.New(viewport.WithWidth(msg.Width), viewport.WithHeight(msg.Height-headerHeight-footerHeight))
+		m.jsonViewport = viewport.New(viewport.WithWidth(msg.Width-4), viewport.WithHeight(msg.Height-8))
+		m.logViewport = viewport.New(viewport.WithWidth(msg.Width-4), viewport.WithHeight(msg.Height-8))
 		m.ready = true
 	} else {
-		m.viewport.Width = msg.Width
-		m.viewport.Height = msg.Height - headerHeight - footerHeight
-		m.jsonViewport.Width = msg.Width - 4
-		m.jsonViewport.Height = msg.Height - 8
-		m.logViewport.Width = msg.Width - 4
-		m.logViewport.Height = msg.Height - 8
+		m.viewport.SetWidth(msg.Width)
+		m.viewport.SetHeight(msg.Height - headerHeight - footerHeight)
+		m.jsonViewport.SetWidth(msg.Width - 4)
+		m.jsonViewport.SetHeight(msg.Height - 8)
+		m.logViewport.SetWidth(msg.Width - 4)
+		m.logViewport.SetHeight(msg.Height - 8)
 	}
 	return m, nil
 }
@@ -208,14 +208,14 @@ func (m Model) handleEventMsg(msg eventMsg) (tea.Model, tea.Cmd) {
 		}
 	case computer.EventThinking:
 		m.thinking = "🧠 " + msg.Message
-		wrapped := lipgloss.NewStyle().Width(m.viewport.Width - 2).Render("🧠 " + msg.Message)
+		wrapped := lipgloss.NewStyle().Width(m.viewport.Width() - 2).Render("🧠 " + msg.Message)
 		m.logs = append(m.logs, m.styles.Thinking.Render(wrapped))
 	case computer.EventAction:
 		m.action = "🛠️ " + msg.Message
-		wrapped := lipgloss.NewStyle().Width(m.viewport.Width - 2).Render(fmt.Sprintf("🛠️ Action: %s", msg.Message))
+		wrapped := lipgloss.NewStyle().Width(m.viewport.Width() - 2).Render(fmt.Sprintf("🛠️ Action: %s", msg.Message))
 		m.logs = append(m.logs, m.styles.Action.Render(wrapped))
 	case computer.EventLog:
-		wrapped := lipgloss.NewStyle().Width(m.viewport.Width - 2).Render("📄 " + msg.Message)
+		wrapped := lipgloss.NewStyle().Width(m.viewport.Width() - 2).Render("📄 " + msg.Message)
 		m.logs = append(m.logs, m.styles.Info.Render(wrapped))
 
 	case computer.EventRaw:
@@ -240,10 +240,10 @@ func (m Model) handleEventMsg(msg eventMsg) (tea.Model, tea.Cmd) {
 	case computer.EventSafety:
 		m.safetyPrompt = "🚨 " + msg.Message
 	case computer.EventWebMCP:
-		wrapped := lipgloss.NewStyle().Width(m.viewport.Width - 2).Render("🔌 WebMCP: " + msg.Message)
+		wrapped := lipgloss.NewStyle().Width(m.viewport.Width() - 2).Render("🔌 WebMCP: " + msg.Message)
 		m.logs = append(m.logs, m.styles.Info.Render(wrapped))
 	case computer.EventLoop:
-		wrapped := lipgloss.NewStyle().Width(m.viewport.Width - 2).Render("🔁 " + msg.Message)
+		wrapped := lipgloss.NewStyle().Width(m.viewport.Width() - 2).Render("🔁 " + msg.Message)
 		m.logs = append(m.logs, m.styles.Info.Render(wrapped))
 	case computer.EventPromptInjection:
 		m.logs = append(m.logs, m.styles.Error.Render("🛡️ Prompt Injection: "+msg.Message))
@@ -260,7 +260,7 @@ func (m Model) handleEventMsg(msg eventMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return m.handleKeyMsg(msg)
 	case tea.WindowSizeMsg:
 		return m.handleWindowSizeMsg(msg)
@@ -275,9 +275,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) View() string {
+func (m Model) View() tea.View {
+	render := func(content string) tea.View {
+		v := tea.NewView(content)
+		v.AltScreen = true
+		return v
+	}
+
 	if !m.ready {
-		return "\n  Initializing..."
+		return render("\n  Initializing...")
 	}
 
 	header := m.styles.Title.Render(" Gemini Computer Use Agent ")
@@ -323,9 +329,9 @@ func (m Model) View() string {
 
 		content := fmt.Sprintf("%s\n\n%s%s", histHeader, m.jsonViewport.View(), histFooter)
 
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
+		return render(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
 
-			lipgloss.NewStyle().Width(m.width-2).Height(m.height-4).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(m.theme.BorderView)).Padding(1).Render(content))
+			lipgloss.NewStyle().Width(m.width-2).Height(m.height-4).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(m.theme.BorderView)).Padding(1).Render(content)))
 
 	}
 
@@ -341,9 +347,9 @@ func (m Model) View() string {
 
 		content := fmt.Sprintf("%s\n\n%s%s", jsonHeader, m.jsonViewport.View(), jsonFooter)
 
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
+		return render(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
 
-			lipgloss.NewStyle().Width(m.width-2).Height(m.height-4).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(m.theme.BorderJSON)).Padding(1).Render(content))
+			lipgloss.NewStyle().Width(m.width-2).Height(m.height-4).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(m.theme.BorderJSON)).Padding(1).Render(content)))
 
 	}
 
@@ -365,13 +371,13 @@ func (m Model) View() string {
 
 		content := fmt.Sprintf("%s\n\n%s%s", logHeader, m.logViewport.View(), logFooter)
 
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
+		return render(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
 
-			lipgloss.NewStyle().Width(m.width-2).Height(m.height-4).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(m.theme.BorderLog)).Padding(1).Render(content))
+			lipgloss.NewStyle().Width(m.width-2).Height(m.height-4).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(m.theme.BorderLog)).Padding(1).Render(content)))
 
 	}
 
-	return mainView
+	return render(mainView)
 }
 
 // GetObserver returns an observer function that sends events to the tea program.

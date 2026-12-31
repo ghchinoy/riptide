@@ -17,7 +17,7 @@ package tui
 import (
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/ghchinoy/riptide/pkg/computer"
 )
 
@@ -36,20 +36,20 @@ func TestModelUpdate(t *testing.T) {
 	}
 
 	// Test quit key
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	_, cmd = m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	if cmd == nil {
 		t.Fatal("Expected tea.Quit command for 'q' key")
 	}
 
 	// Test j key (show JSON)
-	retModel, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	retModel, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 	m = retModel.(Model)
 	if !m.showJSON {
 		t.Fatal("Expected showJSON to be true")
 	}
 
 	// Test esc key to close JSON view
-	retModel, _ = m.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	retModel, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = retModel.(Model)
 	if m.showJSON {
 		t.Fatal("Expected showJSON to be false after escape")
@@ -99,26 +99,35 @@ func TestModelUpdate(t *testing.T) {
 	}
 
 	// 5. Test 'l' (show logs)
-	retModel, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	retModel, _ = m.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	m = retModel.(Model)
 	if !m.showLogs {
 		t.Fatal("Expected showLogs to be true")
 	}
-	retModel, _ = m.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	retModel, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = retModel.(Model)
 	if m.showLogs {
 		t.Fatal("Expected showLogs to be false after escape")
 	}
 
 	// 6. Test 'h' (show history)
-	retModel, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	retModel, _ = m.Update(tea.KeyPressMsg{Code: 'h', Text: "h"})
 	m = retModel.(Model)
 	if !m.showHistory {
 		t.Fatal("Expected showHistory to be true")
 	}
-	retModel, _ = m.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	retModel, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = retModel.(Model)
 	if m.showHistory {
 		t.Fatal("Expected showHistory to be false after escape")
+	}
+
+	// 7. Verify v2 View returns AltScreen=true and rendered content.
+	view := m.View()
+	if !view.AltScreen {
+		t.Error("Expected View().AltScreen to be true")
+	}
+	if view.Content == "" {
+		t.Error("Expected non-empty View().Content")
 	}
 }

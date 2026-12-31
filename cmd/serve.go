@@ -47,9 +47,17 @@ directory, disk assets take precedence for local Vite development.`,
 		if cmd.Flags().Changed("port") {
 			port, _ = cmd.Flags().GetInt("port")
 		}
+		host, _ := cmd.Flags().GetString("host")
+		if host == "" {
+			host = "127.0.0.1"
+		}
 		sessionsDir := viper.GetString("sessions.dir")
 
-		addr := fmt.Sprintf(":%d", port)
+		addr := fmt.Sprintf("%s:%d", host, port)
+		displayHost := host
+		if displayHost == "0.0.0.0" || displayHost == "::" {
+			displayHost = "localhost"
+		}
 		useJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
 
 		if useJSON || os.Getenv("RIPTIDE_NO_TUI") != "" {
@@ -62,19 +70,22 @@ directory, disk assets take precedence for local Vite development.`,
 		} else {
 			fmt.Printf("%s Session Viewer at %s\n",
 				stylePass.Render("✓"),
-				styleAccent.Render("http://localhost"+addr),
+				styleAccent.Render(fmt.Sprintf("http://%s:%d", displayHost, port)),
 			)
 			fmt.Printf("%s\n", muted("  Sessions: "+sessionsDir))
 			fmt.Println(muted("  Ctrl+C to stop."))
 		}
 
 		return viewer.StartWithConfig(viewer.Config{
-			Addr:        addr,
-			SessionsDir: sessionsDir,
+			Addr:           addr,
+			SessionsDir:    sessionsDir,
+			GoogleProject:  viper.GetString("google.project"),
+			GoogleLocation: viper.GetString("google.location"),
 		})
 	},
 }
 
 func init() {
+	serveCmd.Flags().String("host", "127.0.0.1", "Host interface to bind (default loopback 127.0.0.1)")
 	serveCmd.Flags().Int("port", 0, "Port to listen on (default from config/viewer.port)")
 }

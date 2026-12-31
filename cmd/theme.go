@@ -17,7 +17,7 @@ package cmd
 import (
 	"os"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 )
 
 // noColor reports whether colour output should be suppressed.

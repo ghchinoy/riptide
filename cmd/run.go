@@ -28,7 +28,7 @@ import (
 	"syscall"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/ghchinoy/riptide/pkg/computer"
 	"github.com/ghchinoy/riptide/pkg/gherkin"
 	"github.com/ghchinoy/riptide/pkg/tui"
@@ -115,6 +115,8 @@ func init() {
 	f.String("attach", "", "CDP endpoint of an already-running Chrome instance to attach to (e.g. http://localhost:9222)")
 	f.String("tab-id", "", "Target ID of a specific open tab to attach to (requires --attach)")
 	f.String("tab-url-match", "", "Substring match to pick an open tab by URL (requires --attach)")
+	f.Int("width", 0, fmt.Sprintf("Browser viewport width in pixels (0 = config/default %d)", computer.DefaultViewportWidth))
+	f.Int("height", 0, fmt.Sprintf("Browser viewport height in pixels (0 = config/default %d)", computer.DefaultViewportHeight))
 	f.String("driver", "", "Execution backend: chrome (default) | cua | macos | mcp")
 	f.String("driver-cmd", "", "Custom command to launch an external MCP driver (e.g. '/path/to/riptide-macos-driver mcp')")
 	f.String("target-app", "", "Target desktop app name or bundle ID when using a desktop driver (cua | macos | mcp)")
@@ -201,6 +203,13 @@ func runSession(cmd *cobra.Command, _ []string) error {
 	attachURL := resolveString("attach", "browser.attach_url")
 	tabID := resolveString("tab-id", "browser.tab_id")
 	tabURLMatch := resolveString("tab-url-match", "browser.tab_url_match")
+	vpWidth, vpHeight, err := computer.ResolveViewport(
+		resolveInt("width", "browser.width"),
+		resolveInt("height", "browser.height"),
+	)
+	if err != nil {
+		return err
+	}
 	driverKindRaw := resolveString("driver", "driver.kind")
 	driverKind, err := computer.ParseDriverKind(driverKindRaw)
 	if err != nil {
@@ -268,13 +277,15 @@ func runSession(cmd *cobra.Command, _ []string) error {
 		ua = ua + " (Riptide; +https://github.com/ghchinoy/riptide)"
 	}
 
-	// Start optional session viewer.
+	// Start optional session viewer (loopback-only by default).
 	if serve {
-		port := fmt.Sprintf(":%d", viper.GetInt("viewer.port"))
+		addr := fmt.Sprintf("127.0.0.1:%d", viper.GetInt("viewer.port"))
 		go func() {
 			if err := viewer.StartWithConfig(viewer.Config{
-				Addr:        port,
-				SessionsDir: sessionsDir,
+				Addr:           addr,
+				SessionsDir:    sessionsDir,
+				GoogleProject:  project,
+				GoogleLocation: location,
 			}); err != nil {
 				log.Printf("Session viewer error: %v", err)
 			}
@@ -342,6 +353,8 @@ func runSession(cmd *cobra.Command, _ []string) error {
 		AttachURL:                attachURL,
 		TabID:                    tabID,
 		TabURLMatch:              tabURLMatch,
+		ViewportWidth:            vpWidth,
+		ViewportHeight:           vpHeight,
 		Secrets:                  secretStore,
 		BlockedDomains:           blockedDomains,
 		Invariants:               invCfg,
@@ -717,7 +730,7 @@ func runTUI(ctx context.Context, client *genai.Client,
 	opts computer.RunOptions,
 ) error {
 	m := tui.NewModel(sessionsDir, sessionID, quitOnExit, highContrast)
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m)
 
 	go func() {
 		tuiObserver := m.GetObserver(p)
@@ -735,7 +748,7 @@ func runTUI(ctx context.Context, client *genai.Client,
 
 		err := computer.Run(ctx, client, sessionsDir, sessionID, prompt, observer, m.GetSafetyHandler(p), opts)
 		if err != nil && err != context.Canceled {
-			p.Send(computer.Event{Type: computer.EventError,
+			tuiObserver(computer.Event{Type: computer.EventError,
 				Message: fmt.Sprintf("Fatal: %v", err)})
 		}
 		if quitOnExit {

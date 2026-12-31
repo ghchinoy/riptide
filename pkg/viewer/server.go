@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ghchinoy/riptide/frontend"
@@ -117,25 +118,38 @@ type Turn struct {
 // and streamed by SessionWatcher in session_snapshot frames.
 type SessionDetailResponse struct {
 	Session
-	Logs []string         `json:"logs"`
-	Raw  []map[string]any `json:"raw"`
+	Logs          []string         `json:"logs"`
+	Raw           []map[string]any `json:"raw"`
+	Managed       bool             `json:"managed,omitempty"`
+	PendingSafety *SafetyPrompt    `json:"pending_safety,omitempty"`
 }
 
 // Config controls the Session Viewer HTTP server.
 type Config struct {
-	Addr        string // Listen address (e.g. ":8083"). Defaults to ":8083".
-	SessionsDir string // Directory containing session subdirectories. Defaults to "<cwd>/sessions".
-	DistDir     string // Optional on-disk frontend/dist override for local dev. Defaults to "<cwd>/frontend/dist".
-	EmbeddedFS  fs.FS  // Optional embedded frontend/dist FS override (defaults to frontend.DistFS()).
+	Addr           string   // Listen address (e.g. "127.0.0.1:8083"). Defaults to "127.0.0.1:8083".
+	SessionsDir    string   // Directory containing session subdirectories. Defaults to "<cwd>/sessions".
+	DistDir        string   // Optional on-disk frontend/dist override for local dev. Defaults to "<cwd>/frontend/dist".
+	EmbeddedFS     fs.FS    // Optional embedded frontend/dist FS override (defaults to frontend.DistFS()).
+	AllowedOrigins []string // Optional extra CORS/WebSocket origins beyond loopback (localhost/127.0.0.1/[::1]).
+	GoogleProject  string   // Optional GCP project override for POST /api/v1/sessions.
+	GoogleLocation string   // Optional GCP location override for POST /api/v1/sessions (default "global").
 }
 
 // Server represents the viewer HTTP server.
 type Server struct {
-	port        string
-	sessionsDir string
-	distDir     string
-	embeddedFS  fs.FS
-	hub         *Hub
+	port           string
+	sessionsDir    string
+	distDir        string
+	embeddedFS     fs.FS
+	allowedOrigins []string
+	googleProject  string
+	googleLocation string
+	hub            *Hub
+
+	mgrOnce        sync.Once
+	mgr            *sessionManager
+	runSession     RunSessionFunc
+	newGenAIClient NewGenAIClientFunc
 }
 
 // Global server instance
@@ -143,7 +157,7 @@ var defaultServer *Server
 
 func init() {
 	defaultServer = &Server{
-		port: ":8083",
+		port: "127.0.0.1:8083",
 		hub:  NewHub(),
 	}
 	go defaultServer.hub.Run()
@@ -162,6 +176,9 @@ func StartWithConfig(cfg Config) error {
 	defaultServer.sessionsDir = cfg.SessionsDir
 	defaultServer.distDir = cfg.DistDir
 	defaultServer.embeddedFS = cfg.EmbeddedFS
+	defaultServer.allowedOrigins = cfg.AllowedOrigins
+	defaultServer.googleProject = cfg.GoogleProject
+	defaultServer.googleLocation = cfg.GoogleLocation
 	return defaultServer.Start()
 }
 
@@ -242,7 +259,9 @@ func (s *Server) routesWithConfig(sessionsBaseDir, distDir string, embeddedFS fs
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins: []string{"*"},
+		AllowOriginFunc: func(_ *http.Request, origin string) bool {
+			return isLocalOrigin(origin, s.allowedOrigins)
+		},
 		AllowedMethods: []string{"GET", "POST", "OPTIONS"},
 		AllowedHeaders: []string{"Accept", "Content-Type"},
 	}))
@@ -268,8 +287,11 @@ func (s *Server) routesWithConfig(sessionsBaseDir, distDir string, embeddedFS fs
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/sessions", listSessionsHandler(sessionsBaseDir))
+		r.Post("/sessions", s.createSessionHandler(sessionsBaseDir))
 		r.Get("/sessions/stream", s.serveListWs) // Global session-list live stream
-		r.Get("/sessions/{id}", getSessionHandler(sessionsBaseDir))
+		r.Get("/sessions/{id}", s.getSessionWithStateHandler(sessionsBaseDir))
+		r.Post("/sessions/{id}/cancel", s.cancelSessionHandler())
+		r.Post("/sessions/{id}/safety", s.safetyDecisionHandler())
 		r.Get("/sessions/{id}/stream", s.serveWs) // Per-session live stream
 
 		// Serve sessions content (logs, screenshots) under API.
@@ -730,12 +752,33 @@ func peekMetadata(path string) sessionMeta {
 	return meta
 }
 
-var upgrader = websocket.Upgrader{
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
-	CheckOrigin: func(r *http.Request) bool {
-		return true // allow CORS
-	},
+func (s *Server) getSessionWithStateHandler(sessionsBaseDir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		resp, err := parseSessionDetail(sessionsBaseDir, id)
+		if err != nil {
+			switch {
+			case errors.Is(err, errInvalidSessionID):
+				http.Error(w, "Invalid session ID", http.StatusBadRequest)
+			case errors.Is(err, errSessionNotFound), errors.Is(err, os.ErrNotExist):
+				http.Error(w, "Session not found", http.StatusNotFound)
+			default:
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+			return
+		}
+		mgr := s.ensureManager()
+		if mgr.isActive(id) {
+			resp.Managed = true
+			resp.Status = "active"
+		}
+		if pending := mgr.pendingSafety(id); pending != nil {
+			resp.PendingSafety = pending
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}
 }
 
 // serveListWs handles websocket requests subscribed to global session list updates.
@@ -754,7 +797,14 @@ func (s *Server) serveWs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) upgradeAndRegisterWs(w http.ResponseWriter, r *http.Request, channelID string) {
-	conn, err := upgrader.Upgrade(w, r, nil)
+	wsUpgrader := websocket.Upgrader{
+		ReadBufferSize:  1024,
+		WriteBufferSize: 1024,
+		CheckOrigin: func(req *http.Request) bool {
+			return isAllowedWebSocketOrigin(req, s.allowedOrigins)
+		},
+	}
+	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		fmt.Printf("WebSocket upgrade failed: %v\n", err)
 		return
@@ -768,22 +818,48 @@ func (s *Server) upgradeAndRegisterWs(w http.ResponseWriter, r *http.Request, ch
 	}
 	client.hub.register <- client
 
+	// Replay any active safety approval prompt immediately on connect so a page
+	// refresh never misses an in-flight interactive confirmation.
+	if channelID != sessionsListStreamID {
+		if pending := s.ensureManager().pendingSafety(channelID); pending != nil {
+			frame := map[string]any{
+				"type":        "safety_request",
+				"request_id":  pending.RequestID,
+				"session_id":  pending.SessionID,
+				"explanation": pending.Explanation,
+				"created_at":  pending.CreatedAt,
+			}
+			if payload, marshalErr := json.Marshal(frame); marshalErr == nil {
+				select {
+				case client.send <- payload:
+				default:
+				}
+			}
+		}
+	}
+
 	// Allow collection of memory referenced by the caller by doing all work in
 	// new goroutines.
 	go client.writePump()
 
-	// We don't need a readPump because the client only listens in this architecture,
-	// but we must read from the connection to process ping/pong/close messages
-	// so the connection doesn't silently die.
+	// Read inbound control messages (e.g. interactive safety approvals) and handle
+	// ping/pong/close frames cleanly.
 	go func() {
 		defer func() {
 			client.hub.unregister <- client
 			_ = client.conn.Close()
 		}()
 		for {
-			_, _, err := client.conn.ReadMessage()
+			_, msgBytes, err := client.conn.ReadMessage()
 			if err != nil {
 				break
+			}
+			if channelID == sessionsListStreamID {
+				continue
+			}
+			var dec SafetyDecisionRequest
+			if json.Unmarshal(msgBytes, &dec) == nil && dec.Type == "safety_response" {
+				s.ensureManager().resolveSafety(channelID, dec.RequestID, dec.Approved)
 			}
 		}
 	}()

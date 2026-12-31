@@ -76,12 +76,45 @@ export interface RawEvent {
   data: unknown;
 }
 
+export interface SafetyPrompt {
+  request_id: string;
+  session_id: string;
+  explanation: string;
+  created_at?: string;
+}
+
 export interface SessionDetailData extends SessionSummary {
   turns?: Turn[];
   webmcp_events?: WebMCPLogEvent[];
   alerts?: SessionAlert[];
   logs?: string[];
   raw?: RawEvent[];
+  managed?: boolean;
+  pending_safety?: SafetyPrompt | null;
+}
+
+export interface CreateSessionPayload {
+  prompt: string;
+  model?: string;
+  max_turns?: number;
+  use_axt?: boolean;
+  use_webmcp?: boolean;
+  gif?: boolean;
+  video?: boolean;
+}
+
+export interface CreateSessionResult {
+  session_id: string;
+  status: string;
+}
+
+export interface SafetyRequestMessage extends SafetyPrompt {
+  type: 'safety_request';
+}
+
+export interface SafetyResolvedMessage extends SafetyPrompt {
+  type: 'safety_resolved';
+  approved: boolean;
 }
 
 export interface LiveEvent {

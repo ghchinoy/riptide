@@ -46,6 +46,9 @@ import './session-replay';
 
 import {
   type LiveEvent,
+  type SafetyPrompt,
+  type SafetyRequestMessage,
+  type SafetyResolvedMessage,
   type SessionAlert,
   type SessionDetailData,
   type SessionSnapshotMessage,
@@ -81,6 +84,9 @@ export class SessionDetail extends LustrousElement {
   @state() lightboxLabel = '';
   @state() lightboxOpen = false;
   @state() liveConnected = false;
+  @state() pendingSafety: SafetyPrompt | null = null;
+  @state() safetySubmitting = false;
+  @state() canceling = false;
   @state() private failedScreenshots: Set<string> = new Set();
   @state() private screenshotRevision = 0;
 
@@ -214,6 +220,7 @@ export class SessionDetail extends LustrousElement {
       }
       const data = (await resp.json()) as SessionDetailData;
       this.session = data;
+      this.pendingSafety = data.pending_safety ?? null;
       this._connectWebSocket(id);
     } catch (err: unknown) {
       this.error = err instanceof Error ? err.message : String(err);
@@ -263,9 +270,35 @@ export class SessionDetail extends LustrousElement {
    */
   public handleStreamMessage(msg: unknown) {
     if (!msg || typeof msg !== 'object') return;
+    const typed = msg as { type?: string };
+    if (typed.type === 'safety_request') {
+      const req = msg as SafetyRequestMessage;
+      this.pendingSafety = {
+        request_id: req.request_id,
+        session_id: req.session_id,
+        explanation: req.explanation,
+        created_at: req.created_at,
+      };
+      this.safetySubmitting = false;
+      return;
+    }
+    if (typed.type === 'safety_resolved') {
+      const res = msg as SafetyResolvedMessage;
+      if (!this.pendingSafety || this.pendingSafety.request_id === res.request_id) {
+        this.pendingSafety = null;
+      }
+      this.safetySubmitting = false;
+      return;
+    }
     const maybeSnap = msg as Partial<SessionSnapshotMessage>;
     if (maybeSnap.type === 'session_snapshot' && maybeSnap.session) {
-      this.session = maybeSnap.session;
+      this.session = {
+        ...maybeSnap.session,
+        managed: maybeSnap.session.managed ?? this.session?.managed,
+      };
+      if (maybeSnap.session.pending_safety !== undefined) {
+        this.pendingSafety = maybeSnap.session.pending_safety ?? null;
+      }
       if (this.failedScreenshots.size > 0) {
         this.failedScreenshots = new Set();
       }
@@ -273,6 +306,47 @@ export class SessionDetail extends LustrousElement {
       return;
     }
     this.handleLiveEvent(msg as LiveEvent);
+  }
+
+  public async respondToSafety(approved: boolean) {
+    const prompt = this.pendingSafety;
+    const id = this.session?.id || this.resolvedSessionId;
+    if (!prompt || !id) return;
+    this.safetySubmitting = true;
+    const payload = {
+      type: 'safety_response',
+      request_id: prompt.request_id,
+      approved,
+    };
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(payload));
+      this.pendingSafety = null;
+      this.safetySubmitting = false;
+      return;
+    }
+    try {
+      await fetch(`${this.apiBase}/sessions/${encodeURIComponent(id)}/safety`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ request_id: prompt.request_id, approved }),
+      });
+      this.pendingSafety = null;
+    } finally {
+      this.safetySubmitting = false;
+    }
+  }
+
+  public async cancelActiveSession() {
+    const id = this.session?.id || this.resolvedSessionId;
+    if (!id || this.canceling) return;
+    this.canceling = true;
+    try {
+      await fetch(`${this.apiBase}/sessions/${encodeURIComponent(id)}/cancel`, {
+        method: 'POST',
+      });
+    } finally {
+      this.canceling = false;
+    }
   }
 
   /**
@@ -849,6 +923,19 @@ export class SessionDetail extends LustrousElement {
                 </lustrous-flex>
 
                 <lustrous-flex class="header-actions" align="center" gap="s">
+                  ${s.status === 'active' && s.managed
+                    ? html`
+                        <lustrous-button
+                          variant="outline"
+                          size="s"
+                          icon="stopCircle"
+                          ?disabled=${this.canceling}
+                          @click=${() => void this.cancelActiveSession()}
+                        >
+                          ${this.canceling ? 'Canceling...' : 'Cancel Run'}
+                        </lustrous-button>
+                      `
+                    : nothing}
                   <lustrous-segmented-control
                     class="view-mode-control"
                     size="s"
@@ -877,6 +964,23 @@ export class SessionDetail extends LustrousElement {
                   </lustrous-tooltip>
                 </lustrous-flex>
               </lustrous-flex>
+
+              ${this.pendingSafety
+                ? html`
+                    <lustrous-banner
+                      variant="warning"
+                      icon="shield"
+                      heading="Safety Confirmation Required"
+                      description=${this.pendingSafety.explanation}
+                      primary-action=${this.safetySubmitting ? 'Sending...' : 'Approve'}
+                      secondary-action="Deny"
+                      @lustrous-action=${(e: CustomEvent<{ action: 'primary' | 'secondary' }>) => {
+                        if (e.target !== e.currentTarget) return;
+                        void this.respondToSafety(e.detail.action === 'primary');
+                      }}
+                    ></lustrous-banner>
+                  `
+                : nothing}
 
               ${this._renderTelemetrySummary(s)}
 

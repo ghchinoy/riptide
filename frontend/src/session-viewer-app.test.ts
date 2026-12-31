@@ -190,4 +190,43 @@ describe('<session-viewer-app>', () => {
     expect(reloaded.shadowRoot!.querySelector('lustrous-search-bar')).toBeNull();
     expect(reloaded.shadowRoot!.querySelector('.collapsed-search-trigger')).not.toBeNull();
   });
+
+  it('launches a new session via POST /api/v1/sessions from the invoker dialog', async () => {
+    vi.stubGlobal('WebSocket', undefined);
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/sessions') && init?.method === 'POST') {
+        return {
+          ok: true,
+          status: 201,
+          statusText: 'Created',
+          json: async () => ({ session_id: 'sess-launched-99', status: 'active' }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => SAMPLE_LIST,
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('session-viewer-app') as SessionViewerApp;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.loading).toBe(false);
+    });
+
+    el.openLaunchDialog();
+    el.launchPrompt = 'Inspect example.com heading';
+    await el.launchSession();
+    await el.updateComplete;
+
+    expect(el.launchDialogOpen).toBe(false);
+    expect(el.activeSessionId).toBe('sess-launched-99');
+    const postCall = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'POST');
+    expect(postCall).toBeDefined();
+    expect(String(postCall?.[1]?.body)).toContain('Inspect example.com heading');
+  });
 });

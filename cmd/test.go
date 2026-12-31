@@ -97,6 +97,8 @@ func init() {
 	f.String("attach", "", "CDP endpoint of an already-running Chrome instance to attach to (e.g. http://localhost:9222)")
 	f.String("tab-id", "", "Target ID of a specific open tab to attach to (requires --attach)")
 	f.String("tab-url-match", "", "Substring match to pick an open tab by URL (requires --attach)")
+	f.Int("width", 0, fmt.Sprintf("Browser viewport width in pixels (0 = config/default %d)", computer.DefaultViewportWidth))
+	f.Int("height", 0, fmt.Sprintf("Browser viewport height in pixels (0 = config/default %d)", computer.DefaultViewportHeight))
 
 	f.String("driver", "", "Execution backend override: chrome (default) | cua | macos | mcp")
 	f.String("driver-cmd", "", "Custom command override for external MCP drivers (e.g. '/path/to/riptide-macos-driver mcp')")
@@ -154,6 +156,8 @@ type testExecConfig struct {
 	AttachURL                string
 	TabID                    string
 	TabURLMatch              string
+	ViewportWidth            int
+	ViewportHeight           int
 	InvariantsFlag           bool
 	InvariantsChanged        bool
 	VerifyFlag               bool
@@ -365,6 +369,19 @@ func runTestSuite(cmd *cobra.Command, args []string) error {
 		ua = ua + " (Riptide; +https://github.com/ghchinoy/riptide)"
 	}
 
+	vpWidthFlag := viper.GetInt("browser.width")
+	if flags.Changed("width") {
+		vpWidthFlag, _ = flags.GetInt("width")
+	}
+	vpHeightFlag := viper.GetInt("browser.height")
+	if flags.Changed("height") {
+		vpHeightFlag, _ = flags.GetInt("height")
+	}
+	vpWidth, vpHeight, err := computer.ResolveViewport(vpWidthFlag, vpHeightFlag)
+	if err != nil {
+		return err
+	}
+
 	execCfg := testExecConfig{
 		SessionsDir:              sessionsDir,
 		MaxScreenshots:           viper.GetInt("session.max_screenshots"),
@@ -396,6 +413,8 @@ func runTestSuite(cmd *cobra.Command, args []string) error {
 		AttachURL:                attachURL,
 		TabID:                    tabID,
 		TabURLMatch:              tabURLMatch,
+		ViewportWidth:            vpWidth,
+		ViewportHeight:           vpHeight,
 		InvariantsFlag:           invariantsFlag,
 		InvariantsChanged:        flags.Changed("invariants"),
 		VerifyFlag:               verifyFlag,
@@ -647,6 +666,8 @@ func executeTestCase(ctx context.Context, client *genai.Client, cfg testExecConf
 		AttachURL:                cfg.AttachURL,
 		TabID:                    cfg.TabID,
 		TabURLMatch:              cfg.TabURLMatch,
+		ViewportWidth:            cfg.ViewportWidth,
+		ViewportHeight:           cfg.ViewportHeight,
 		Secrets:                  cfg.Secrets,
 		BlockedDomains:           cfg.BlockedDomains,
 		Invariants:               invCfg,

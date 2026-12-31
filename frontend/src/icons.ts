@@ -19,6 +19,7 @@
 // register the exact app-level icons used by the Session Viewer once here.
 import {
   activity,
+  add,
   bolt,
   checkCircle,
   close,
@@ -44,6 +45,7 @@ import {
   shield,
   skipNext,
   skipPrevious,
+  stopCircle,
   sync,
   terminal,
   timeline,
@@ -52,6 +54,7 @@ import {
 
 registerLustrousIcons({
   activity,
+  add,
   bolt,
   checkCircle,
   close,
@@ -76,6 +79,7 @@ registerLustrousIcons({
   shield,
   skipNext,
   skipPrevious,
+  stopCircle,
   sync,
   terminal,
   timeline,

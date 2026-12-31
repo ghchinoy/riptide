@@ -14,7 +14,7 @@
 
 package tui
 
-import "github.com/charmbracelet/lipgloss"
+import "charm.land/lipgloss/v2"
 
 // Theme defines the color palette for the TUI.
 type Theme struct {
