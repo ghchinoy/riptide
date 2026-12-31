@@ -15,6 +15,7 @@
 package computer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,10 +27,36 @@ import (
 )
 
 const (
-	verifyTurnTimeout = 60 * time.Second
-	maxVerifyAXTChars = 24000
-	maxVerifySummary  = 16000
+	verifyTurnTimeout       = 60 * time.Second
+	maxVerifyAXTChars       = 24000
+	maxVerifyKeyframeAXT    = 8000
+	maxVerifySummary        = 16000
+	maxVerifyKeyframes      = 4
 )
+
+// VerificationKeyframe captures a labeled browser state snapshot at a key
+// boundary during a session (baseline post-navigation/settle, intermediate
+// state-mutating interactions, and terminal state) so Layer 3 can accurately
+// verify multi-phase Gherkin scenarios and before/after visual deltas.
+type VerificationKeyframe struct {
+	Turn       int    `json:"turn"`
+	Label      string `json:"label"`
+	URL        string `json:"url,omitempty"`
+	Screenshot []byte `json:"-"`
+	AXT        string `json:"-"`
+}
+
+// VerifyContext bundles the empirical evidence passed to Layer 3 verification:
+// chronological keyframes, terminal browser state, redacted action timeline,
+// and optional Layer 1 CDP runtime invariant telemetry.
+type VerifyContext struct {
+	Keyframes       []VerificationKeyframe
+	FinalScreenshot []byte
+	FinalAXT        string
+	FinalURL        string
+	ActionSummary   string
+	InvariantReport *InvariantReport
+}
 
 // StepVerdictStatus classifies the verification outcome of a single Gherkin Then step.
 type StepVerdictStatus string
@@ -70,18 +97,24 @@ const verificationSystemInstruction = `You are a strict, independent QA verifica
 
 Rules:
 1. You are READ-ONLY. You cannot take actions or modify the browser.
-2. Evaluate EACH expected "Then" step strictly against the provided empirical evidence: the final screenshot, Accessibility Tree (AXT), final URL, and action summary.
-3. Assign one of three exact statuses to every step:
-   - "pass": The provided evidence directly confirms the expectation was met.
+2. Evaluate EACH expected "Then" step strictly against ALL provided empirical evidence: the chronological labeled keyframe screenshots and AXTs (from initial baseline through intermediate transitions to the final state), the final URL, the action summary, and the Layer 1 CDP Browser Runtime Invariants report (when present).
+3. Multi-phase & delta awareness:
+   - Evaluate early/pre-condition "Then" steps (e.g. "before clicking...", "initially...", or a Then step that preceded a later When step) against the corresponding earlier keyframe(s) captured before those later actions occurred.
+   - Evaluate before/after delta assertions (e.g. "reflows into a distinct layout", "visibly wider and taller than before") by directly comparing the earlier baseline/pre-action keyframe screenshot against the later/final screenshot.
+   - Evaluate browser runtime assertions such as "no console errors" or "no uncaught exceptions" against the Layer 1 CDP Browser Runtime Invariants report when provided.
+4. Assign one of three exact statuses to every step:
+   - "pass": The provided evidence directly confirms the expectation was met at the relevant point in the timeline.
    - "fail": The provided evidence contradicts the expectation, shows an error/missing UI state, or confirms a required browser-observable outcome did not occur.
-   - "unverifiable": The expectation asserts something outside browser observability (for example, server-side INFO logs, database internals, external API telemetry, or backend metrics) that cannot be confirmed or refuted from the screenshot, AXT, URL, or tool outputs. NEVER fabricate "pass" or conflate with "fail" for unobservable backend assertions — mark them "unverifiable" and explain why.
-4. Preserve the exact text of each expected step in the output array and evaluate every step.
-5. Cite specific, concrete observed evidence (UI text, counts, URL, tool outputs) for every verdict.
-6. Return ONLY valid JSON matching the requested schema.`
+   - "unverifiable": The expectation asserts something genuinely outside browser & CDP observability (for example, backend server-side INFO logs, database internals, or external API telemetry) or lacks a required snapshot. NEVER fabricate "pass" or conflate with "fail" for unobservable backend assertions — mark them "unverifiable" and explain why.
+5. Preserve the exact text of each expected step in the output array and evaluate every step.
+6. Cite specific, concrete observed evidence (keyframe turn/label, UI text, visual comparison, counts, URL, invariant report, tool outputs) for every verdict.
+7. Return ONLY valid JSON matching the requested schema.`
 
 // VerifyThenSteps executes a single read-only Layer 3 GenerateContent turn (with
 // NO state-mutating tools and ResponseMIMEType="application/json") evaluating
 // each Gherkin Then outcome against the final browser state and action summary.
+// Callers with chronological keyframes and Layer 1 invariant telemetry should
+// prefer VerifyThenStepsWithContext.
 func VerifyThenSteps(
 	ctx context.Context,
 	client *genai.Client,
@@ -91,6 +124,25 @@ func VerifyThenSteps(
 	axt string,
 	finalURL string,
 	actionSummary string,
+	secrets *SecretStore,
+) (*VerificationReport, error) {
+	return VerifyThenStepsWithContext(ctx, client, modelName, outcomes, VerifyContext{
+		FinalScreenshot: screenshot,
+		FinalAXT:        axt,
+		FinalURL:        finalURL,
+		ActionSummary:   actionSummary,
+	}, secrets)
+}
+
+// VerifyThenStepsWithContext executes a single read-only Layer 3 GenerateContent
+// turn evaluating each Gherkin Then outcome against chronological keyframe
+// snapshots, terminal browser state, action summary, and Layer 1 CDP invariants.
+func VerifyThenStepsWithContext(
+	ctx context.Context,
+	client *genai.Client,
+	modelName string,
+	outcomes []gherkin.Step,
+	vctx VerifyContext,
 	secrets *SecretStore,
 ) (*VerificationReport, error) {
 	if len(outcomes) == 0 {
@@ -106,12 +158,35 @@ func VerifyThenSteps(
 		modelName = DefaultModelName
 	}
 
-	promptText := buildVerificationPrompt(outcomes, axt, finalURL, actionSummary, secrets)
+	selected := buildVerificationKeyframeTimeline(vctx)
+	promptText := buildVerificationPromptWithContext(outcomes, vctx, selected, secrets)
 	parts := []*genai.Part{
 		{Text: promptText},
 	}
-	if len(screenshot) > 0 {
-		parts = append(parts, genai.NewPartFromBytes(screenshot, "image/png"))
+
+	redact := func(s string) string {
+		if secrets == nil {
+			return s
+		}
+		return secrets.RedactString(s)
+	}
+	if len(selected) > 0 {
+		for idx, kf := range selected {
+			if len(kf.Screenshot) == 0 {
+				continue
+			}
+			labelLine := fmt.Sprintf("[Keyframe %d of %d — Turn %d: %s", idx+1, len(selected), kf.Turn, redact(kf.Label))
+			if u := strings.TrimSpace(redact(kf.URL)); u != "" {
+				labelLine += " | URL: " + u
+			}
+			labelLine += "]"
+			parts = append(parts,
+				&genai.Part{Text: labelLine},
+				genai.NewPartFromBytes(kf.Screenshot, "image/png"),
+			)
+		}
+	} else if len(vctx.FinalScreenshot) > 0 {
+		parts = append(parts, genai.NewPartFromBytes(vctx.FinalScreenshot, "image/png"))
 	}
 
 	contents := []*genai.Content{
@@ -144,6 +219,77 @@ func VerifyThenSteps(
 		return report, fmt.Errorf("verify then steps: %w", parseErr)
 	}
 	return report, nil
+}
+
+// SelectVerificationKeyframes bounds a chronological slice of keyframes to at
+// most maxFrames, always preserving the earliest baseline frame and the latest
+// terminal frame while evenly sampling intermediate transition frames.
+func SelectVerificationKeyframes(all []VerificationKeyframe, maxFrames int) []VerificationKeyframe {
+	if maxFrames <= 0 {
+		maxFrames = maxVerifyKeyframes
+	}
+	var nonEmpty []VerificationKeyframe
+	for _, kf := range all {
+		if len(kf.Screenshot) == 0 {
+			continue
+		}
+		if len(nonEmpty) > 0 && bytes.Equal(nonEmpty[len(nonEmpty)-1].Screenshot, kf.Screenshot) {
+			// Adjacent frame is visually identical; keep the earlier baseline label
+			// unless the new frame is explicitly marked final (in which case update
+			// the terminal metadata).
+			if strings.HasPrefix(strings.ToLower(kf.Label), "final") {
+				nonEmpty[len(nonEmpty)-1].Label = kf.Label
+				nonEmpty[len(nonEmpty)-1].Turn = kf.Turn
+				if kf.AXT != "" {
+					nonEmpty[len(nonEmpty)-1].AXT = kf.AXT
+				}
+				if kf.URL != "" {
+					nonEmpty[len(nonEmpty)-1].URL = kf.URL
+				}
+			}
+			continue
+		}
+		nonEmpty = append(nonEmpty, kf)
+	}
+	if len(nonEmpty) <= maxFrames {
+		return nonEmpty
+	}
+	if maxFrames == 1 {
+		return []VerificationKeyframe{nonEmpty[len(nonEmpty)-1]}
+	}
+	if maxFrames == 2 {
+		return []VerificationKeyframe{nonEmpty[0], nonEmpty[len(nonEmpty)-1]}
+	}
+
+	out := make([]VerificationKeyframe, 0, maxFrames)
+	out = append(out, nonEmpty[0])
+	midSlots := maxFrames - 2
+	midPool := nonEmpty[1 : len(nonEmpty)-1]
+	for i := 0; i < midSlots; i++ {
+		idx := (i * len(midPool)) / midSlots
+		out = append(out, midPool[idx])
+	}
+	out = append(out, nonEmpty[len(nonEmpty)-1])
+	return out
+}
+
+func buildVerificationKeyframeTimeline(vctx VerifyContext) []VerificationKeyframe {
+	frames := make([]VerificationKeyframe, 0, len(vctx.Keyframes)+1)
+	frames = append(frames, vctx.Keyframes...)
+	if len(vctx.FinalScreenshot) > 0 {
+		finalTurn := 0
+		if len(frames) > 0 {
+			finalTurn = frames[len(frames)-1].Turn
+		}
+		frames = append(frames, VerificationKeyframe{
+			Turn:       finalTurn,
+			Label:      "final state",
+			URL:        vctx.FinalURL,
+			Screenshot: vctx.FinalScreenshot,
+			AXT:        vctx.FinalAXT,
+		})
+	}
+	return SelectVerificationKeyframes(frames, maxVerifyKeyframes)
 }
 
 // buildVerificationConfig constructs the strictly read-only GenerateContentConfig
@@ -208,6 +354,19 @@ func buildVerificationPrompt(
 	actionSummary string,
 	secrets *SecretStore,
 ) string {
+	return buildVerificationPromptWithContext(outcomes, VerifyContext{
+		FinalAXT:      axt,
+		FinalURL:      finalURL,
+		ActionSummary: actionSummary,
+	}, nil, secrets)
+}
+
+func buildVerificationPromptWithContext(
+	outcomes []gherkin.Step,
+	vctx VerifyContext,
+	keyframes []VerificationKeyframe,
+	secrets *SecretStore,
+) string {
 	redact := func(s string) string {
 		if secrets == nil {
 			return s
@@ -217,7 +376,11 @@ func buildVerificationPrompt(
 
 	var b strings.Builder
 	b.WriteString("# Layer 3 Verification Task\n\n")
-	b.WriteString("Evaluate every expected Gherkin `Then` outcome below against the observed final browser state.\n")
+	if len(keyframes) > 1 {
+		fmt.Fprintf(&b, "Evaluate every expected Gherkin `Then` outcome below using the %d chronological keyframe screenshots attached in order (from initial baseline through state transitions to the final state), along with the AXT snapshots, action timeline, and CDP runtime invariants.\n", len(keyframes))
+	} else {
+		b.WriteString("Evaluate every expected Gherkin `Then` outcome below against the observed browser state, action timeline, and CDP runtime invariants.\n")
+	}
 
 	b.WriteString("\n## Expected Outcomes (Then)\n")
 	for i, st := range outcomes {
@@ -233,20 +396,55 @@ func buildVerificationPrompt(
 	}
 
 	b.WriteString("\n## Final Browser State\n")
-	if u := strings.TrimSpace(redact(finalURL)); u != "" {
+	if u := strings.TrimSpace(redact(vctx.FinalURL)); u != "" {
 		fmt.Fprintf(&b, "- Final URL: %s\n", u)
 	} else {
 		b.WriteString("- Final URL: (unavailable)\n")
 	}
 
-	if summary := strings.TrimSpace(redact(actionSummary)); summary != "" {
+	if vctx.InvariantReport != nil {
+		b.WriteString("\n## Browser Runtime Invariants (Layer 1 CDP Monitor)\n")
+		if vctx.InvariantReport.Passed {
+			fmt.Fprintf(&b, "- Status: PASSED (%d runtime checks run; 0 uncaught JS exceptions, 0 browser console errors, 0 secret leaks, 0 predicate violations).\n", vctx.InvariantReport.ChecksRun)
+		} else {
+			fmt.Fprintf(&b, "- Status: FAILED (%d runtime checks run; %d violation(s)):\n", vctx.InvariantReport.ChecksRun, len(vctx.InvariantReport.Violations))
+			for _, v := range vctx.InvariantReport.Violations {
+				fmt.Fprintf(&b, "  - [Turn %d] %s (%s): %s\n", v.Turn, v.Kind, redact(v.Name), redact(v.Message))
+			}
+		}
+	}
+
+	if summary := strings.TrimSpace(redact(vctx.ActionSummary)); summary != "" {
 		b.WriteString("\n## Action Summary\n")
 		b.WriteString(truncateText(summary, maxVerifySummary))
 		b.WriteString("\n")
 	}
 
-	if cleanAXT := strings.TrimSpace(redact(axt)); cleanAXT != "" {
-		b.WriteString("\n## Accessibility Tree (AXT)\n")
+	if len(keyframes) > 0 {
+		b.WriteString("\n## Attached Visual Keyframes (Chronological Order)\n")
+		for idx, kf := range keyframes {
+			fmt.Fprintf(&b, "- Keyframe %d of %d — Turn %d: %s", idx+1, len(keyframes), kf.Turn, redact(kf.Label))
+			if u := strings.TrimSpace(redact(kf.URL)); u != "" {
+				fmt.Fprintf(&b, " (%s)", u)
+			}
+			b.WriteString("\n")
+		}
+		// Include non-final keyframe AXTs (compact budget) so early pre-condition
+		// assertions can check semantic DOM presence/absence before mutations.
+		for idx, kf := range keyframes {
+			if idx == len(keyframes)-1 {
+				continue
+			}
+			if cleanAXT := strings.TrimSpace(redact(kf.AXT)); cleanAXT != "" {
+				fmt.Fprintf(&b, "\n### Keyframe %d Accessibility Tree (Turn %d — %s)\n", idx+1, kf.Turn, redact(kf.Label))
+				b.WriteString(truncateText(cleanAXT, maxVerifyKeyframeAXT))
+				b.WriteString("\n")
+			}
+		}
+	}
+
+	if cleanAXT := strings.TrimSpace(redact(vctx.FinalAXT)); cleanAXT != "" {
+		b.WriteString("\n## Final Accessibility Tree (AXT)\n")
 		b.WriteString(truncateText(cleanAXT, maxVerifyAXTChars))
 		b.WriteString("\n")
 	}

@@ -107,6 +107,7 @@ Your operating constraints:
 - Take careful, deliberate actions. Observe the page state after each action before proceeding.
 - Prefer clicking visible UI elements over constructing URLs manually.
 - When filling forms, click the field first, then type the value.
+- For native HTML <select> dropdowns, prefer calling select_option (by option text/value and optional label/selector or coordinates) over clicking native OS popup menus.
 - For multi-step movement or directional navigation (e.g. in web games or canvas mazes), prefer using press_keys with a sequence of direction keys, or hold_key for continuous motion.
 - If a page exposes structured WebMCP tools (via document.modelContext / injected WebMCP Page Tools manifest), prefer calling webmcp_execute_tool over fragile coordinate clicking when a tool matches the task.
 - WebMCP tools often return compact metadata JSON (such as asset IDs, dimensions, or counts) rather than pixels — always inspect the post-action screenshot, get_page_layout, or Accessibility Tree to visually verify rendering and state after calling webmcp_execute_tool.
@@ -750,11 +751,15 @@ func Run(ctx context.Context, client *genai.Client, sessionsDir, sessionID, prom
 	}
 	emit(EventStatus, "Environment ready.", nil)
 
-	// Track latest browser state and redacted action summaries for Layer 3 verification.
+	// Track latest browser state, chronological keyframes, and redacted action
+	// summaries for Layer 3 verification.
 	var lastScreenshot []byte
 	var lastAXT string
 	lastURL := finalURL
 	var actionSummaries []string
+	var baselineKeyframe *VerificationKeyframe
+	var midKeyframes []VerificationKeyframe
+	seenMutation := false
 	goalAchieved := false
 
 	var history []*genai.Content
@@ -1003,9 +1008,12 @@ turnLoop:
 		var turnURL string
 		var turnDesktopAXT string
 		turnHadNavigation := false
+		turnHadMutation := false
+		turnLastAction := ""
 
 		for _, fc := range turnCalls {
 			actionName := resolveFunctionCallAction(fc)
+			turnLastAction = actionName
 			emit(EventAction, fmt.Sprintf("Tool Call: %s", fc.Name), fc.Args)
 
 			ac := classifyAction(actionName)
@@ -1025,8 +1033,11 @@ turnLoop:
 					}
 				}
 			}
-			if ac == actionClassNavigation {
+			switch ac {
+			case actionClassNavigation:
 				turnHadNavigation = true
+			case actionClassInteraction:
+				turnHadMutation = true
 			}
 
 			// Handle Safety Interaction if present.
@@ -1185,6 +1196,37 @@ turnLoop:
 				emit(EventLog, "AXTree skipped (post-navigation turn — model has fresh screenshot)", nil)
 			}
 
+			// --- qqw.27: Capture bounded chronological keyframes for Layer 3 ---
+			if len(opts.VerifyOutcomes) > 0 && len(lastScreenshot) > 0 {
+				snapShot := append([]byte(nil), lastScreenshot...)
+				if !seenMutation && (turnHadNavigation || turnLastAction == "wait" || turnLastAction == "wait_5_seconds") {
+					kfAXT := lastAXT
+					if kfAXT == "" && chromeDrv != nil {
+						if axTree, err := handleGetAccessibilityTree(ctx, nil, vpWidth, vpHeight); err == nil {
+							if b, err := json.Marshal(axTree); err == nil {
+								kfAXT = string(b)
+							}
+						}
+					}
+					baselineKeyframe = &VerificationKeyframe{
+						Turn:       i + 1,
+						Label:      fmt.Sprintf("baseline after %s", turnLastAction),
+						URL:        lastURL,
+						Screenshot: snapShot,
+						AXT:        kfAXT,
+					}
+				} else if turnHadMutation {
+					seenMutation = true
+					midKeyframes = append(midKeyframes, VerificationKeyframe{
+						Turn:       i + 1,
+						Label:      fmt.Sprintf("after %s", turnLastAction),
+						URL:        lastURL,
+						Screenshot: snapShot,
+						AXT:        lastAXT,
+					})
+				}
+			}
+
 			// --- ubz.4: Automatic WebMCP manifest observation (once per turn) ---
 			if chromeDrv != nil && opts.UseWebMCP {
 				shouldProbe := turnHadNavigation || (turnURL != "" && turnURL != lastWebMCPURL)
@@ -1278,16 +1320,26 @@ turnLoop:
 				}
 			}
 
+			var verifyKeyframes []VerificationKeyframe
+			if baselineKeyframe != nil {
+				verifyKeyframes = append(verifyKeyframes, *baselineKeyframe)
+			}
+			verifyKeyframes = append(verifyKeyframes, midKeyframes...)
+
 			verifyCtx, verifyCancel := context.WithTimeout(ctx, 60*time.Second)
-			rep, err := VerifyThenSteps(
+			rep, err := VerifyThenStepsWithContext(
 				verifyCtx,
 				client,
 				modelName,
 				opts.VerifyOutcomes,
-				lastScreenshot,
-				lastAXT,
-				lastURL,
-				strings.Join(actionSummaries, "\n"),
+				VerifyContext{
+					Keyframes:       verifyKeyframes,
+					FinalScreenshot: lastScreenshot,
+					FinalAXT:        lastAXT,
+					FinalURL:        lastURL,
+					ActionSummary:   strings.Join(actionSummaries, "\n"),
+					InvariantReport: invReport,
+				},
 				opts.Secrets,
 			)
 			verifyCancel()

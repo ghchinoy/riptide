@@ -330,3 +330,66 @@ func TestVerifyThenSteps_EdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestSelectVerificationKeyframes(t *testing.T) {
+	frames := []VerificationKeyframe{
+		{Turn: 2, Label: "baseline after wait", Screenshot: []byte("img-baseline"), AXT: `[{"role":"button"}]`},
+		{Turn: 3, Label: "after click", Screenshot: []byte("img-selected")},
+		{Turn: 4, Label: "after click dup", Screenshot: []byte("img-selected")}, // identical to turn 3 -> deduped
+		{Turn: 5, Label: "after drag", Screenshot: []byte("img-resized-1")},
+		{Turn: 6, Label: "after drag 2", Screenshot: []byte("img-resized-2")},
+		{Turn: 7, Label: "final state", Screenshot: []byte("img-final")},
+	}
+
+	got := SelectVerificationKeyframes(frames, 4)
+	if len(got) != 4 {
+		t.Fatalf("SelectVerificationKeyframes returned %d frames, want 4", len(got))
+	}
+	if got[0].Turn != 2 || got[0].Label != "baseline after wait" {
+		t.Errorf("first frame = %+v, want Turn 2 baseline", got[0])
+	}
+	if got[len(got)-1].Turn != 7 || got[len(got)-1].Label != "final state" {
+		t.Errorf("last frame = %+v, want Turn 7 final state", got[len(got)-1])
+	}
+	// Duplicate turn 4 should not appear twice.
+	for i := 1; i < len(got); i++ {
+		if string(got[i].Screenshot) == string(got[i-1].Screenshot) {
+			t.Errorf("adjacent duplicate screenshot at index %d", i)
+		}
+	}
+}
+
+func TestBuildVerificationPromptWithContext_IncludesInvariantsAndKeyframes(t *testing.T) {
+	outcomes := []gherkin.Step{
+		{Kind: gherkin.StepKindOutcome, Keyword: "Then", Text: "nodes reflow with no console errors"},
+	}
+	vctx := VerifyContext{
+		FinalURL:      "http://localhost:5173/examples/auto-layout/index.html",
+		FinalAXT:      `[{"role":"combobox","name":"Strategy","value":"Organic"}]`,
+		ActionSummary: "Turn 1: navigate\nTurn 3: select_option",
+		InvariantReport: &InvariantReport{
+			Passed:    true,
+			ChecksRun: 12,
+		},
+	}
+	keyframes := []VerificationKeyframe{
+		{Turn: 2, Label: "baseline after wait", URL: vctx.FinalURL, Screenshot: []byte("b"), AXT: `[{"role":"combobox","value":"Hierarchical"}]`},
+		{Turn: 4, Label: "final state", URL: vctx.FinalURL, Screenshot: []byte("f"), AXT: vctx.FinalAXT},
+	}
+
+	prompt := buildVerificationPromptWithContext(outcomes, vctx, keyframes, nil)
+	for _, want := range []string{
+		"2 chronological keyframe screenshots",
+		"Browser Runtime Invariants (Layer 1 CDP Monitor)",
+		"PASSED (12 runtime checks run; 0 uncaught JS exceptions, 0 browser console errors",
+		"Attached Visual Keyframes (Chronological Order)",
+		"Keyframe 1 of 2 — Turn 2: baseline after wait",
+		"Keyframe 1 Accessibility Tree (Turn 2 — baseline after wait)",
+		"Hierarchical",
+		"Final Accessibility Tree (AXT)",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("verification prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}

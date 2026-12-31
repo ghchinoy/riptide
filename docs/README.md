@@ -30,6 +30,7 @@
 | [validation/tier1_scenarios.md](validation/tier1_scenarios.md) | Tier 1 smoke test scenario specifications |
 | [validation/tier2_configs.md](validation/tier2_configs.md) | Tier 2 harness-vs-bare comparison configuration |
 | [validation/safety_decision_coverage.md](validation/safety_decision_coverage.md) | Empirical `safety_decision` coverage across 7 high-stakes testserver scenarios (`riptide-69z.3`) |
+| [validation/litflow_shootout_improvements.md](validation/litflow_shootout_improvements.md) | Before/after empirical benchmark of `<select>`, `drag_and_drop`, and Layer-3 multi-keyframe verification (`riptide-b3q`) |
 
 ## Visual Assets
 

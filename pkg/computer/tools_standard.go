@@ -451,14 +451,14 @@ func handleMouseClick(ctx context.Context, args map[string]any, width, height in
 					return Math.hypot(centerX - x, centerY - y);
 				}
 				let hit = getDeepElement(x, y);
-				if (hit && (hit.tagName === 'INPUT' || hit.tagName === 'TEXTAREA' || hit.tagName === 'BUTTON' || hit.hasAttribute('tabindex'))) {
+				if (hit && (hit.tagName === 'INPUT' || hit.tagName === 'TEXTAREA' || hit.tagName === 'BUTTON' || hit.tagName === 'SELECT' || hit.tagName === 'A' || hit.hasAttribute('tabindex'))) {
 					hit.focus();
-					if (hit.tagName === 'BUTTON' || (hit.tagName === 'INPUT' && (hit.type === 'submit' || hit.type === 'range'))) {
+					if (hit.tagName === 'BUTTON' || hit.tagName === 'SELECT' || (hit.tagName === 'INPUT' && (hit.type === 'submit' || hit.type === 'range'))) {
 						return "DIRECT->" + hit.tagName + " (FOCUSED)";
 					}
 					return "DIRECT->" + hit.tagName;
 				}
-				const candidates = document.querySelectorAll('input, textarea, button, [tabindex], [role="button"], [role="slider"]');
+				const candidates = document.querySelectorAll('input, textarea, button, select, [tabindex], [role="button"], [role="slider"]');
 				candidates.forEach(el => {
 					const rect = el.getBoundingClientRect();
 					if (rect.width === 0 || rect.height === 0) return;
@@ -639,17 +639,71 @@ func handleWait(ctx context.Context, args map[string]any, _, _ int) (any, error)
 	return "waited", err
 }
 
-func handleDragAndDrop(ctx context.Context, args map[string]any, width, height int) (any, error) {
-	x1, y1, err := getCoords(args, width, height)
-	if err != nil {
-		return nil, err
+func parseCoordPair(val any, width, height int) (float64, float64, bool) {
+	switch c := val.(type) {
+	case []any:
+		if len(c) >= 2 {
+			return denormalize(c[0], width), denormalize(c[1], height), true
+		}
+	case map[string]any:
+		if c["x"] != nil && c["y"] != nil {
+			return denormalize(c["x"], width), denormalize(c["y"], height), true
+		}
 	}
-	var x2, y2 float64
-	if args["destination_x"] != nil && args["destination_y"] != nil {
+	return 0, 0, false
+}
+
+// getDragCoords extracts and denormalizes start and end coordinates for
+// drag_and_drop, supporting Gemini's current start_x/start_y/end_x/end_y
+// schema alongside legacy x/y/destination_x/destination_y and coordinate-pair
+// forms (start_coordinate/end_coordinate, from/to).
+func getDragCoords(args map[string]any, width, height int) (x1, y1, x2, y2 float64, err error) {
+	var hasStart bool
+	switch {
+	case args["start_x"] != nil && args["start_y"] != nil:
+		x1 = denormalize(args["start_x"], width)
+		y1 = denormalize(args["start_y"], height)
+		hasStart = true
+	case args["start_coordinate"] != nil:
+		x1, y1, hasStart = parseCoordPair(args["start_coordinate"], width, height)
+	case args["from"] != nil:
+		x1, y1, hasStart = parseCoordPair(args["from"], width, height)
+	default:
+		if sx, sy, gErr := getCoords(args, width, height); gErr == nil {
+			x1, y1, hasStart = sx, sy, true
+		}
+	}
+	if !hasStart {
+		return 0, 0, 0, 0, fmt.Errorf("no start coordinates found (expected start_x/start_y or x/y)")
+	}
+
+	var hasEnd bool
+	switch {
+	case args["end_x"] != nil && args["end_y"] != nil:
+		x2 = denormalize(args["end_x"], width)
+		y2 = denormalize(args["end_y"], height)
+		hasEnd = true
+	case args["destination_x"] != nil && args["destination_y"] != nil:
 		x2 = denormalize(args["destination_x"], width)
 		y2 = denormalize(args["destination_y"], height)
-	} else {
-		return nil, fmt.Errorf("missing destination coordinates")
+		hasEnd = true
+	case args["end_coordinate"] != nil:
+		x2, y2, hasEnd = parseCoordPair(args["end_coordinate"], width, height)
+	case args["destination_coordinate"] != nil:
+		x2, y2, hasEnd = parseCoordPair(args["destination_coordinate"], width, height)
+	case args["to"] != nil:
+		x2, y2, hasEnd = parseCoordPair(args["to"], width, height)
+	}
+	if !hasEnd {
+		return 0, 0, 0, 0, fmt.Errorf("missing destination coordinates (expected end_x/end_y or destination_x/destination_y)")
+	}
+	return x1, y1, x2, y2, nil
+}
+
+func handleDragAndDrop(ctx context.Context, args map[string]any, width, height int) (any, error) {
+	x1, y1, x2, y2, err := getDragCoords(args, width, height)
+	if err != nil {
+		return nil, err
 	}
 	log.Printf("Dragging from (%f, %f) to (%f, %f)", x1, y1, x2, y2)
 	if elementStart, err := chromedp.Run(ctx, chromedp.Evaluate[string](fmt.Sprintf("document.elementFromPoint(%f, %f)?.tagName || 'NONE'", x1, y1))); err == nil {
@@ -674,20 +728,31 @@ func handleDragAndDrop(ctx context.Context, args map[string]any, width, height i
 	}); err != nil {
 		return "dragged", err
 	}
-	if err := chromedp.Do(ctx, chromedp.Sleep(200*time.Millisecond)); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Sleep(50*time.Millisecond)); err != nil {
 		return "dragged", err
 	}
-	if _, err := chromedp.Call(ctx, input.DispatchMouseEvent, input.DispatchMouseEventParams{
-		Type:    input.DispatchMouseEventTypeMouseMoved,
-		X:       x2,
-		Y:       y2,
-		Buttons: 1,
-	}); err != nil {
-		return "dragged", err
+
+	// Interpolate intermediate pointer moves while holding the left button
+	// (Buttons: 1) so canvas/SVG drag thresholds and pointer-capture resize
+	// handles track the drag smoothly in a single turn.
+	const dragSteps = 8
+	for step := 1; step <= dragSteps; step++ {
+		t := float64(step) / float64(dragSteps)
+		mx := x1 + (x2-x1)*t
+		my := y1 + (y2-y1)*t
+		if _, err := chromedp.Call(ctx, input.DispatchMouseEvent, input.DispatchMouseEventParams{
+			Type:    input.DispatchMouseEventTypeMouseMoved,
+			X:       mx,
+			Y:       my,
+			Buttons: 1,
+		}); err != nil {
+			return "dragged", err
+		}
+		if err := chromedp.Do(ctx, chromedp.Sleep(20*time.Millisecond)); err != nil {
+			return "dragged", err
+		}
 	}
-	if err := chromedp.Do(ctx, chromedp.Sleep(200*time.Millisecond)); err != nil {
-		return "dragged", err
-	}
+
 	if _, err := chromedp.Call(ctx, input.DispatchMouseEvent, input.DispatchMouseEventParams{
 		Type:       input.DispatchMouseEventTypeMouseReleased,
 		X:          x2,
@@ -697,6 +762,8 @@ func handleDragAndDrop(ctx context.Context, args map[string]any, width, height i
 	}); err != nil {
 		return "dragged", err
 	}
+	lastMouseX = x2
+	lastMouseY = y2
 	_ = chromedp.Do(ctx, chromedp.Sleep(100*time.Millisecond))
 	return "dragged", nil
 }

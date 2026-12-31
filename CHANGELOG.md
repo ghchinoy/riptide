@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Browser Precision & Layer-3 Multi-Keyframe Verification (`riptide-b3q`, `riptide-qqw.24`–`27`):**
+  - Added Shadow-DOM-piercing `select_option` custom skill (`pkg/computer/tools_select.go`) and fixed `handleMouseClick` omitting `SELECT`/`A` from its direct-hit guard so proximity snapping never steals focus to adjacent inputs (`riptide-qqw.25`).
+  - Fixed `drag_and_drop` in `pkg/computer/tools_standard.go` to accept Gemini's `start_x`/`start_y`/`end_x`/`end_y` schema (alongside legacy `x`/`y`/`destination_x`/`destination_y` and pair forms) with 8 interpolated `mouseMoved` steps for smooth canvas/SVG pointer-capture drags (`riptide-qqw.26`).
+  - Upgraded Layer-3 verification (`VerifyThenStepsWithContext`, `pkg/computer/verify.go`) to inspect up to 4 labeled chronological keyframe screenshots/AXTs (`baseline` → intermediate mutations → `final`) plus Layer 1 CDP `InvariantReport` telemetry, eliminating multi-phase pre-condition false negatives and visual-delta `unverifiable` verdicts (`riptide-qqw.27`; empirical before/after report in `docs/validation/litflow_shootout_improvements.md`).
 - **Productionized MCP Server with `mcpkit` (`riptide-9w9`):**
   - Adopted `github.com/ghchinoy/mcpkit` (`v0.3.2`) with stderr-safe `telemetry.MCPTelemetryMiddleware` and `ServerHooks`, preserving clean stdout JSON-RPC hygiene (`riptide-9w9.1`, `riptide-9w9.5`).
   - Embedded Riptide Agent Skills and exposed them via `mcpkit/skills` (SEP-2640) with SHA-256 digests, pagination, and `skill://` resource conformance tests (`riptide-9w9.2`, `riptide-9w9.6`).
