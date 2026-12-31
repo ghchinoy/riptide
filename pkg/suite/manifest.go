@@ -36,6 +36,10 @@ type SuiteManifest struct {
 	Name            string         `json:"name"`
 	Description     string         `json:"description,omitempty"`
 	Location        string         `json:"location,omitempty"`
+	Driver          string         `json:"driver,omitempty"`
+	DriverCmd       string         `json:"driver_cmd,omitempty"`
+	TargetApp       string         `json:"target_app,omitempty"`
+	Video           bool           `json:"video,omitempty"`
 	Models          []string       `json:"models,omitempty"`
 	ThinkingLevels  []string       `json:"thinking_levels,omitempty"`
 	DefaultMaxTurns int            `json:"default_max_turns,omitempty"`
@@ -57,6 +61,10 @@ type ScenarioDef struct {
 	Feature                  string          `json:"feature,omitempty"`
 	Scenario                 string          `json:"scenario,omitempty"`
 	Tags                     string          `json:"tags,omitempty"`
+	Driver                   string          `json:"driver,omitempty"`
+	DriverCmd                string          `json:"driver_cmd,omitempty"`
+	TargetApp                string          `json:"target_app,omitempty"`
+	Video                    *bool           `json:"video,omitempty"`
 	MaxTurns                 int             `json:"max_turns,omitempty"`
 	UseTestserver            bool            `json:"use_testserver,omitempty"`
 	AllowConsequentialWebMCP bool            `json:"allow_consequential_webmcp,omitempty"`

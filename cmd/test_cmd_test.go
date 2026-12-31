@@ -677,3 +677,70 @@ func TestResolveReportPathsAndWriteReports(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveCaseDriverAndDryRun_DesktopSuite(t *testing.T) {
+	videoFalse := false
+	cfg := testExecConfig{
+		ManifestDriver:    "macos",
+		ManifestTargetApp: "Calculator",
+		ManifestVideo:     true,
+		DefaultDriver:     "chrome",
+	}
+
+	// Inherit manifest defaults.
+	kind, name, _, target, vid, err := resolveCaseDriver(cfg, suite.ScenarioDef{ID: "s1"})
+	if err != nil {
+		t.Fatalf("resolveCaseDriver failed: %v", err)
+	}
+	if kind != computer.DriverMacOS || name != "macos" || target != "Calculator" || !vid {
+		t.Errorf("inherited = (%s,%q,%q,%v), want (macos,macos,Calculator,true)", kind, name, target, vid)
+	}
+
+	// Scenario overrides manifest target_app and video.
+	_, _, _, target2, vid2, err := resolveCaseDriver(cfg, suite.ScenarioDef{
+		ID:        "s2",
+		TargetApp: "com.mithlond.Mithlond.Elvish",
+		Video:     &videoFalse,
+	})
+	if err != nil {
+		t.Fatalf("resolveCaseDriver(scenario override) failed: %v", err)
+	}
+	if target2 != "com.mithlond.Mithlond.Elvish" || vid2 {
+		t.Errorf("scenario override = (%q,%v), want (com.mithlond.Mithlond.Elvish, false)", target2, vid2)
+	}
+
+	// Invalid driver name fails fast.
+	if _, _, _, _, _, err := resolveCaseDriver(cfg, suite.ScenarioDef{Driver: "bogus"}); err == nil {
+		t.Error("expected error for invalid driver name")
+	}
+
+	// Dry-run JSON includes desktop fields and skips CDP invariants.
+	manifest := &suite.SuiteManifest{
+		Name:      "desktop-dry-run",
+		Driver:    "macos",
+		Video:     true,
+		Invariants: &suite.InvariantSpec{},
+	}
+	cases := []suite.MatrixCase{{
+		Model:         "gemini-helium",
+		ThinkingLevel: "LOW",
+		MaxTurns:      8,
+		Scenario: suite.ScenarioDef{
+			ID:        "calc",
+			Name:      "Calc",
+			TargetApp: "com.apple.calculator",
+			Feature:   "apps.feature",
+		},
+	}}
+	var buf strings.Builder
+	if err := renderTestDryRun(&buf, manifest, cases, cfg, true, false, true, true); err != nil {
+		t.Fatalf("renderTestDryRun failed: %v", err)
+	}
+	var out dryRunOutput
+	if err := json.Unmarshal([]byte(buf.String()), &out); err != nil {
+		t.Fatalf("unmarshal dryRunOutput failed: %v\n%s", err, buf.String())
+	}
+	if len(out.Cases) != 1 || out.Cases[0].Driver != "macos" || out.Cases[0].TargetApp != "com.apple.calculator" || !out.Cases[0].Video || out.Cases[0].Invariants != "n/a (desktop)" {
+		t.Errorf("unexpected dryRun case view: %+v", out.Cases)
+	}
+}

@@ -98,10 +98,15 @@ func init() {
 	f.String("tab-id", "", "Target ID of a specific open tab to attach to (requires --attach)")
 	f.String("tab-url-match", "", "Substring match to pick an open tab by URL (requires --attach)")
 
+	f.String("driver", "", "Execution backend override: chrome (default) | cua | macos | mcp")
+	f.String("driver-cmd", "", "Custom command override for external MCP drivers (e.g. '/path/to/riptide-macos-driver mcp')")
+	f.String("target-app", "", "Target desktop app name or bundle ID override (cua | macos | mcp)")
+
 	f.Bool("show-browser", false, "Show the Chrome window (disable headless)")
 	f.Bool("axt", true, "Inject Accessibility Tree alongside screenshots")
 	f.Bool("webmcp", true, "Enable automatic WebMCP tool discovery and execution")
 	f.Bool("gif", false, "Generate a session.gif replay per scenario")
+	f.Bool("video", false, "Record a continuous session.mp4 video per scenario (CDP screencast or native desktop capture)")
 	f.Bool("debug-screenshots", false, "Save full-page turn_N_full.png screenshots")
 
 	f.StringArray("secret", nil, "Session secret as NAME=VALUE (reference in prompts as {{secret:NAME}}; repeatable)")
@@ -127,9 +132,25 @@ type testExecConfig struct {
 	WebMCPIncludeDebugging   bool
 	ShowBrowser              bool
 	MakeGif                  bool
+	MakeVideo                bool
+	VideoFlagChanged         bool
 	DebugScreenshots         bool
 	UserAgent                string
 	DefaultMode              string
+	DriverFlag               string
+	DriverFlagChanged        bool
+	DriverCmdFlag            string
+	DriverCmdChanged         bool
+	TargetAppFlag            string
+	TargetAppChanged         bool
+	ManifestDriver           string
+	ManifestDriverCmd        string
+	ManifestTargetApp        string
+	ManifestVideo            bool
+	DefaultDriver            string
+	DefaultDriverCmd         string
+	DefaultTargetApp         string
+	DefaultVideo             bool
 	AttachURL                string
 	TabID                    string
 	TabURLMatch              string
@@ -253,9 +274,39 @@ func runTestSuite(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	driverFlagVal, _ := flags.GetString("driver")
+	driverCmdFlagVal, _ := flags.GetString("driver-cmd")
+	targetAppFlagVal, _ := flags.GetString("target-app")
+	videoFlagVal, _ := flags.GetBool("video")
+
+	defaultExecCfg := testExecConfig{
+		MakeVideo:         videoFlagVal,
+		VideoFlagChanged:  flags.Changed("video"),
+		DriverFlag:        driverFlagVal,
+		DriverFlagChanged: flags.Changed("driver"),
+		DriverCmdFlag:     driverCmdFlagVal,
+		DriverCmdChanged:  flags.Changed("driver-cmd"),
+		TargetAppFlag:     targetAppFlagVal,
+		TargetAppChanged:  flags.Changed("target-app"),
+		ManifestDriver:    manifest.Driver,
+		ManifestDriverCmd: manifest.DriverCmd,
+		ManifestTargetApp: manifest.TargetApp,
+		ManifestVideo:     manifest.Video,
+		DefaultDriver:     viper.GetString("driver.name"),
+		DefaultDriverCmd:  viper.GetString("driver.command"),
+		DefaultTargetApp:  viper.GetString("driver.target_app"),
+		DefaultVideo:      viper.GetBool("session.video"),
+	}
+	for _, mc := range cases {
+		if _, _, _, _, _, err := resolveCaseDriver(defaultExecCfg, mc.Scenario); err != nil {
+			return err
+		}
+	}
+
 	if dryRun {
 		return renderTestDryRun(
 			cmd.OutOrStdout(), manifest, cases,
+			defaultExecCfg,
 			invariantsFlag, flags.Changed("invariants"), verifyFlag,
 			useJSON,
 		)
@@ -323,9 +374,25 @@ func runTestSuite(cmd *cobra.Command, args []string) error {
 		WebMCPIncludeDebugging:   viper.GetBool("session.webmcp_include_debugging"),
 		ShowBrowser:              resolveBool("show-browser", "session.show_browser"),
 		MakeGif:                  resolveBool("gif", "session.gif"),
+		MakeVideo:                videoFlagVal,
+		VideoFlagChanged:         flags.Changed("video"),
 		DebugScreenshots:         resolveBool("debug-screenshots", "session.debug_screenshots"),
 		UserAgent:                ua,
 		DefaultMode:              viper.GetString("session.mode"),
+		DriverFlag:               driverFlagVal,
+		DriverFlagChanged:        flags.Changed("driver"),
+		DriverCmdFlag:            driverCmdFlagVal,
+		DriverCmdChanged:         flags.Changed("driver-cmd"),
+		TargetAppFlag:            targetAppFlagVal,
+		TargetAppChanged:         flags.Changed("target-app"),
+		ManifestDriver:           manifest.Driver,
+		ManifestDriverCmd:        manifest.DriverCmd,
+		ManifestTargetApp:        manifest.TargetApp,
+		ManifestVideo:            manifest.Video,
+		DefaultDriver:            viper.GetString("driver.name"),
+		DefaultDriverCmd:         viper.GetString("driver.command"),
+		DefaultTargetApp:         viper.GetString("driver.target_app"),
+		DefaultVideo:             viper.GetBool("session.video"),
 		AttachURL:                attachURL,
 		TabID:                    tabID,
 		TabURLMatch:              tabURLMatch,
@@ -532,19 +599,27 @@ func executeTestCase(ctx context.Context, client *genai.Client, cfg testExecConf
 	prevOut := log.Writer()
 	log.SetOutput(cfg.Secrets.RedactingWriter(logFile))
 
+	drvKind, _, drvCmd, targetApp, makeVideo, resolveErr := resolveCaseDriver(cfg, mc.Scenario)
+	if resolveErr != nil {
+		return aggregateCaseResult(mc, sessionID, nil, "", nil, nil, resolveErr, 0, nil, "", false)
+	}
+
 	featureBacked := isFeatureScenario(mc.Scenario)
 	mode := cfg.DefaultMode
 	if featureBacked {
 		mode = "bdd"
 	}
 
-	invCfg := buildInvariantConfig(
-		cfg.ManifestInvariants,
-		mc.Scenario.Invariants,
-		featureBacked,
-		cfg.InvariantsFlag,
-		cfg.InvariantsChanged,
-	)
+	var invCfg *computer.InvariantConfig
+	if drvKind == computer.DriverChrome {
+		invCfg = buildInvariantConfig(
+			cfg.ManifestInvariants,
+			mc.Scenario.Invariants,
+			featureBacked,
+			cfg.InvariantsFlag,
+			cfg.InvariantsChanged,
+		)
+	}
 
 	var verifyOutcomes []gherkin.Step
 	if cfg.VerifyFlag && len(mc.Scenario.Outcomes) > 0 {
@@ -552,7 +627,11 @@ func executeTestCase(ctx context.Context, client *genai.Client, cfg testExecConf
 	}
 
 	opts := computer.RunOptions{
+		DriverKind:               drvKind,
+		DriverCommand:            drvCmd,
+		TargetApp:                targetApp,
 		MakeGif:                  cfg.MakeGif,
+		MakeVideo:                makeVideo,
 		ShowBrowser:              cfg.ShowBrowser,
 		DebugScreenshots:         cfg.DebugScreenshots,
 		UserAgent:                cfg.UserAgent,
@@ -908,10 +987,46 @@ func writeSuiteReports(paths reportPaths, report *suite.SuiteReport) ([]string, 
 	return written, nil
 }
 
+func resolveCaseDriver(cfg testExecConfig, sc suite.ScenarioDef) (computer.DriverKind, string, string, string, bool, error) {
+	pickStr := func(flagChanged bool, flagVal, scVal, manVal, defVal string) string {
+		if flagChanged {
+			return strings.TrimSpace(flagVal)
+		}
+		if v := strings.TrimSpace(scVal); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(manVal); v != "" {
+			return v
+		}
+		return strings.TrimSpace(defVal)
+	}
+
+	drvName := pickStr(cfg.DriverFlagChanged, cfg.DriverFlag, sc.Driver, cfg.ManifestDriver, cfg.DefaultDriver)
+	kind, err := computer.ParseDriverKind(drvName)
+	if err != nil {
+		return "", "", "", "", false, err
+	}
+	drvCmd := pickStr(cfg.DriverCmdChanged, cfg.DriverCmdFlag, sc.DriverCmd, cfg.ManifestDriverCmd, cfg.DefaultDriverCmd)
+	targetApp := pickStr(cfg.TargetAppChanged, cfg.TargetAppFlag, sc.TargetApp, cfg.ManifestTargetApp, cfg.DefaultTargetApp)
+
+	makeVideo := cfg.ManifestVideo || cfg.DefaultVideo
+	if sc.Video != nil {
+		makeVideo = *sc.Video
+	}
+	if cfg.VideoFlagChanged {
+		makeVideo = cfg.MakeVideo
+	}
+
+	return kind, string(kind), drvCmd, targetApp, makeVideo, nil
+}
+
 type dryRunCaseView struct {
 	Index         int      `json:"index"`
 	ScenarioID    string   `json:"scenario_id"`
 	ScenarioName  string   `json:"scenario_name"`
+	Driver        string   `json:"driver,omitempty"`
+	TargetApp     string   `json:"target_app,omitempty"`
+	Video         bool     `json:"video,omitempty"`
 	Tags          []string `json:"tags,omitempty"`
 	Model         string   `json:"model"`
 	ThinkingLevel string   `json:"thinking_level"`
@@ -930,14 +1045,20 @@ func renderTestDryRun(
 	w io.Writer,
 	manifest *suite.SuiteManifest,
 	cases []suite.MatrixCase,
+	cfg testExecConfig,
 	invFlag, invChanged, verifyFlag, useJSON bool,
 ) error {
 	views := make([]dryRunCaseView, 0, len(cases))
 	for i, mc := range cases {
 		featureBacked := isFeatureScenario(mc.Scenario)
-		invCfg := buildInvariantConfig(manifest.Invariants, mc.Scenario.Invariants, featureBacked, invFlag, invChanged)
+		drvKind, _, _, targetApp, makeVideo, err := resolveCaseDriver(cfg, mc.Scenario)
+		if err != nil {
+			return err
+		}
 		invLabel := "off"
-		if invCfg != nil {
+		if drvKind != computer.DriverChrome {
+			invLabel = "n/a (desktop)"
+		} else if invCfg := buildInvariantConfig(manifest.Invariants, mc.Scenario.Invariants, featureBacked, invFlag, invChanged); invCfg != nil {
 			if len(invCfg.Predicates) > 0 {
 				invLabel = fmt.Sprintf("on (+%d pred)", len(invCfg.Predicates))
 			} else {
@@ -952,6 +1073,9 @@ func renderTestDryRun(
 			Index:         i + 1,
 			ScenarioID:    mc.Scenario.ID,
 			ScenarioName:  mc.Scenario.Name,
+			Driver:        string(drvKind),
+			TargetApp:     targetApp,
+			Video:         makeVideo,
 			Tags:          mc.Scenario.ResolvedTags,
 			Model:         mc.Model,
 			ThinkingLevel: mc.ThinkingLevel,

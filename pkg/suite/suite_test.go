@@ -547,3 +547,55 @@ func TestReporters_JSONMarkdownJUnit(t *testing.T) {
 		t.Error("WriteJUnitXMLReport(nil) should return error")
 	}
 }
+
+func TestLoadJSONManifest_DesktopDriverMetadataPropagation(t *testing.T) {
+	dir := t.TempDir()
+	featurePath := filepath.Join(dir, "apps.feature")
+	featureSrc := `Feature: Desktop Showcase
+
+  Scenario: Calculator arithmetic
+    Given Calculator is open
+    When I compute 7 * 6
+    Then the display shows 42
+`
+	if err := os.WriteFile(featurePath, []byte(featureSrc), 0o644); err != nil {
+		t.Fatalf("WriteFile(feature) failed: %v", err)
+	}
+
+	manifestPath := filepath.Join(dir, "suite.json")
+	manifestSrc := `{
+  "name": "desktop-test",
+  "driver": "macos",
+  "video": true,
+  "scenarios": [
+    {
+      "id": "calc",
+      "feature": "apps.feature",
+      "scenario": "Calculator arithmetic",
+      "target_app": "com.apple.calculator",
+      "video": false
+    }
+  ]
+}`
+	if err := os.WriteFile(manifestPath, []byte(manifestSrc), 0o644); err != nil {
+		t.Fatalf("WriteFile(manifest) failed: %v", err)
+	}
+
+	m, err := LoadTarget(manifestPath, "")
+	if err != nil {
+		t.Fatalf("LoadTarget failed: %v", err)
+	}
+	if m.Driver != "macos" || !m.Video {
+		t.Fatalf("manifest desktop fields = (driver=%q, video=%v), want (macos, true)", m.Driver, m.Video)
+	}
+	if len(m.Scenarios) != 1 {
+		t.Fatalf("got %d scenarios, want 1", len(m.Scenarios))
+	}
+	sc := m.Scenarios[0]
+	if sc.TargetApp != "com.apple.calculator" {
+		t.Errorf("Scenario.TargetApp = %q, want com.apple.calculator", sc.TargetApp)
+	}
+	if sc.Video == nil || *sc.Video != false {
+		t.Errorf("Scenario.Video = %v, want *false", sc.Video)
+	}
+}
