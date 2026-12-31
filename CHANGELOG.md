@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
+_Major reliability, safety, and MCP productionization release: Shadow-DOM-piercing `select_option` + smooth `drag_and_drop` + multi-keyframe Layer-3 verification, `mcpkit` dual-transport HTTP/OAuth/SEP-2640 MCP server with async progress and Agent Plugins v1.0.0 packaging, `--block-domain` + programmatic CAPTCHA detection, and a full repo health/dependency hygiene pass._
+
 ### Added
 
 - **Browser Precision & Layer-3 Multi-Keyframe Verification (`riptide-b3q`, `riptide-qqw.24`–`27`):**
@@ -26,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added non-blocking warn-only `AuditPrompt()` telemetry (`pkg/computer/prompt_audit.go`) and documented the input sanitization assessment in `docs/safety_best_practices_analysis.md` (`riptide-69z.6`).
   - Added 7 dedicated `/safety/*` HTML fixtures (`internal/testfixtures/safety.go`, mounted in `cmd/testserver`) and published empirical `gemini-helium` `safety_decision` coverage in `docs/validation/safety_decision_coverage.md` (`riptide-69z.3`).
 - **MCP & Desktop Driver Ergonomics (`riptide-97u`):**
+  - Added per-turn MCP progress notifications (`notifications/progress`) and async `riptide_run` session execution (`pkg/mcpserver/run_progress.go`, `riptide-97u.9`).
+  - Packaged Riptide as an Agent Plugins v1.0.0 bundle (`.claude-plugin/marketplace.json`, `plugins/riptide/plugin.json`, `plugins/riptide/mcp.json`) shipping 4 core skills (`riptide-browser-driver`, `riptide-desktop-automation`, `riptide-gherkin-bdd`, `riptide-webmcp`) synced with embedded `mcpkit/skills` (`riptide-97u.5`).
   - Added fail-fast macOS TCC `permissions_status` pre-flight gate in `MCPDriver` (`riptide-97u.12`), desktop-specific system instruction, and `EventError` propagation on desktop driver connect/observe failures.
   - Added compact Mode B snapshots (`webmcp_tools_mode`) and documented `browser_act` action schemas (`riptide-97u.10`), plus `agy` MCP install helpers (`make mcp-install-agy`) and CLI-to-MCP recipes (`riptide-97u.8`).
 
@@ -226,7 +232,10 @@ _The entries below predate structured versioning and use the original date/issue
 
 _See the [Unreleased] section above for the full Gemini 3.5 Flash upgrade landed on this date._
 
-[Unreleased]: https://github.com/ghchinoy/riptide/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/ghchinoy/riptide/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/ghchinoy/riptide/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/ghchinoy/riptide/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/ghchinoy/riptide/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/ghchinoy/riptide/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/ghchinoy/riptide/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ghchinoy/riptide/compare/v0.1.0...v0.2.0
